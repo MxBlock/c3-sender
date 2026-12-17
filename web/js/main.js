@@ -500,11 +500,13 @@ function onGatewayMessage(msg) {
         (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
         (msg.nonode ? `, ${msg.nonode} an alle WLAN-Clients (kein Knoten antwortet auf ArtPoll)` : "") +
         (msg.nodes != null ? `, ${msg.nodes} Knoten` : "") +
-        `, ${msg.sta} WLAN-Client(s), längste Loop ${msg.loop} µs` + (msg.rssi ? `, RSSI ${msg.rssi} dBm` : "");
+        `, ${msg.sta} WLAN-Client(s)` + (msg.ips ? ` (${msg.ips})` : "") + `, längste Loop ${msg.loop} µs` + (msg.rssi ? `, RSSI ${msg.rssi} dBm` : "");
       $("tx-live").textContent = `Browser: ${s.frames} USB-Writes/s, ${s.dropped} verworfen`;
       s.frames = 0; s.dropped = 0; s.bytes = 0;
       break;
     }
+    case "fack": case "fbegin": case "fdata": case "fend": case "fdone": case "finfo":
+      break;                                  // file transfer, handled by files.js, too chatty for the log
     default:
       log(msg.msg ?? JSON.stringify(msg));
   }

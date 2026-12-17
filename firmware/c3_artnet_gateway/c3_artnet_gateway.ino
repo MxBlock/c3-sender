@@ -62,7 +62,7 @@
 #endif
 
 // ================= config =================
-#define FW_VERSION 5                   // bump on every release: the web app offers the update when it sees an older one
+#define FW_VERSION 6                   // bump on every release: the web app offers the update when it sees an older one
 const uint8_t  LED_PIN       = 8;      // Super Mini blue LED, active low
 const uint8_t  DEFAULT_CH    = 6;
 const uint16_t ARTNET_PORT   = 6454;
@@ -497,18 +497,22 @@ void loop() {
 
   if (now - lastStatsMs >= 1000) {
     lastStatsMs = now;
-    char b[200];
+    char b[420];
+    refreshStations();
     int sta = apMode ? WiFi.softAPgetStationNum() : (WiFi.status() == WL_CONNECTED ? 1 : 0);
-    snprintf(b, sizeof b, "{\"t\":\"gw\",\"in\":%u,\"out\":%u,\"err\":%u,\"bad\":%u,\"nonode\":%u,\"nodes\":%u,\"loop\":%u,\"sta\":%d,\"rssi\":%d,\"heap\":%u}",
+    char ips[16 * MAX_NODES + 1] = "";           // AP mode: the clients' IPs, so you see who is connected
+    int k = 0;
+    for (uint8_t i = 0; i < nStations; i++)
+      k += snprintf(ips + k, sizeof ips - k, "%s%s", i ? "," : "", IPAddress(stations[i]).toString().c_str());
+    snprintf(b, sizeof b, "{\"t\":\"gw\",\"in\":%u,\"out\":%u,\"err\":%u,\"bad\":%u,\"nonode\":%u,\"nodes\":%u,\"loop\":%u,\"sta\":%d,\"rssi\":%d,\"heap\":%u,\"ips\":\"%s\"}",
       (unsigned)st.in, (unsigned)st.out, (unsigned)st.err, (unsigned)st.bad, (unsigned)st.noNode, (unsigned)nNodes, (unsigned)st.loopUs,
-      sta, apMode ? 0 : (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap());
+      sta, apMode ? 0 : (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), ips);
     sendLine(b);
     if (st.err && lastErrno) {                      // say why sending failed, once per second
       snprintf(b, sizeof b, "{\"t\":\"log\",\"msg\":\"Art-Net-Sendefehler, errno %d (%s)\"}", lastErrno, strerror(lastErrno));
       sendLine(b);
     }
     lastErrno = 0;
-    refreshStations();
     st = Stats();
   }
   uint32_t dt = micros() - t0;
