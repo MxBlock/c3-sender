@@ -1,0 +1,2703 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>c3-sender · live-light</title>
+<style>
+/* Always dark: this previews a light in a dim room. */
+:root {
+  color-scheme: dark;
+  --page: #0d0d0d;
+  --surface: #1a1a19;
+  --text: #ffffff;
+  --text-secondary: #c3c2b7;
+  --muted: #898781;
+  --gridline: #2c2c2a;
+  --accent-bg: #16283f;
+  --accent-hover: #1c3654;
+  --on: #008300;
+  --error: #e05a4e;
+  /* Categorical series colors, validated as a set against --surface. */
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #9085e9;
+  --series-4: #008300;
+  --series-5: #b03d70;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; background: var(--page); color: var(--text); font: 14px system-ui, -apple-system, "Segoe UI", sans-serif; }
+.root { max-width: 1600px; margin: 0 auto; padding: 24px 24px 40px; }
+h1 { font-size: 18px; font-weight: 600; margin: 0 0 2px; }
+h2 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
+.row h2 { margin: 0; }
+.chart-head { justify-content: space-between; flex-wrap: nowrap; }
+.subtitle { font-size: 13px; color: var(--text-secondary); margin: 0 0 20px; }
+code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--text-secondary); }
+
+.panel { background: var(--surface); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+.row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+
+.field { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+select, input[type="text"], input[type="number"] {
+  padding: 6px 8px; font: inherit; font-size: 13px; border-radius: 6px;
+  border: 1px solid var(--gridline); background: var(--page); color: var(--text);
+}
+input[type="number"] { width: 84px; }
+input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 240px; }
+
+.btn, .toggle {
+  padding: 7px 12px; font: inherit; font-size: 12px; border-radius: 8px;
+  border: 1px solid var(--gridline); background: var(--accent-bg); color: var(--text);
+  cursor: pointer; white-space: nowrap;
+}
+.toggle { font-weight: 600; }
+.btn:hover:not(:disabled), .toggle:hover:not(:disabled) { background: var(--accent-hover); }
+.btn:disabled, .toggle:disabled { opacity: 0.45; cursor: default; }
+.btn.active, .toggle.active { background: var(--on); border-color: var(--on); color: #061006; }
+
+.status { font-size: 12px; color: var(--muted); }
+.status.error { color: var(--error); }
+.hint { font-size: 11px; color: var(--muted); line-height: 1.45; }
+.live { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.live:empty { display: none; }
+
+.charts-row { display: flex; gap: 16px; flex-wrap: wrap; align-items: stretch; margin-bottom: 16px; }
+.chart-panel { flex: 1 1 340px; min-width: 0; margin-bottom: 0; }
+.chart-wrap { position: relative; width: 100%; min-width: 0; }
+.chart-wrap canvas { display: block; width: 100%; cursor: crosshair; }
+.chart-caption { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
+.legend-row { display: flex; gap: 16px; flex-wrap: wrap; min-height: 16px; margin-bottom: 8px; font-size: 12px; color: var(--text-secondary); }
+.legend-item { display: flex; align-items: center; gap: 6px; }
+.swatch-line { display: inline-block; width: 18px; border-top: 2px solid; }
+.swatch-line.dashed { border-top-style: dashed; }
+.tooltip {
+  position: absolute; top: 6px; pointer-events: none; opacity: 0; transition: opacity 80ms ease;
+  background: var(--surface); border: 1px solid var(--gridline); border-radius: 6px; padding: 4px 8px;
+  font-size: 12px; color: var(--text-secondary); white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+.tooltip strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.light-row { display: grid; grid-template-columns: auto 1fr; gap: 10px 14px; align-items: center; }
+.light-row .chart-wrap { grid-column: 1 / -1; }
+#swatch { width: 96px; height: 96px; border-radius: 10px; background: #000; border: 1px solid var(--gridline); cursor: pointer; }
+#swatch:fullscreen { width: 100vw; height: 100vh; border: none; border-radius: 0; }
+.light-readout { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.light-readout .value { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.calc-panel { display: flex; gap: 20px; flex-wrap: wrap; }
+.calc-editor { flex: 2 1 520px; min-width: 0; }
+.calc-params { flex: 1 1 280px; min-width: 0; }
+.toggle-param { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+#calc-code {
+  display: block; width: 100%; height: 420px; resize: vertical; margin-bottom: 8px;
+  padding: 10px 12px; border-radius: 8px; border: 1px solid var(--gridline);
+  background: var(--page); color: var(--text); tab-size: 2;
+  font: 13px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+#calc-code:focus { outline: 1px solid var(--accent-hover); }
+.control { margin-bottom: 14px; }
+.control label { display: block; font-size: 12px; color: var(--text-secondary); margin-bottom: 4px; }
+.control .value { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.control input[type="range"] { width: 100%; }
+
+.device { padding: 12px 0; border-top: 1px solid var(--gridline); }
+.device:first-child { border-top: none; padding-top: 0; }
+.device-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+
+@media (max-width: 600px) {
+  .root { padding: 16px 16px 32px; }
+  #calc-code { height: 320px; }
+}
+
+/* c3-sender additions */
+.wifi-form { margin-top: 10px; }
+#gw-log { margin: 0; max-height: 180px; overflow: auto; font: 11px/1.4 ui-monospace, Consolas, monospace; color: var(--muted); white-space: pre-wrap; }
+#gw-info, #gw-live { margin-bottom: 6px; }
+.nodes { font-size: 12px; color: var(--text-secondary); margin: 6px 0; }
+.node { margin: 2px 0; }
+#fw-progress { width: 140px; }
+
+</style>
+<meta name="theme-color" content="#0d0d0d">
+</head>
+<body>
+<div class="root">
+  <h1>c3-sender</h1>
+  <p class="subtitle">Audio &rarr; live-light-Berechnung im Browser &rarr; USB (Web Serial) &rarr; ESP32-C3 &rarr; Art-Net per WLAN. Kein Server, keine Installation.</p>
+
+  <div class="panel">
+    <div class="row">
+      <h2>Gateway (ESP32-C3)</h2>
+      <button id="gw-btn" type="button" class="toggle">Verbinden</button>
+      <button id="poll-btn" type="button" class="btn" disabled title="ArtPoll: Knoten im WLAN suchen">Knoten suchen</button>
+      <button id="wifi-btn" type="button" class="btn" disabled>WLAN&hellip;</button>
+      <button id="fw-btn" type="button" class="btn" hidden>Firmware&hellip;</button>
+      <button id="app-upload" type="button" class="btn" disabled title="Speichert diese App als Datei im Flash des C3. Die Loader-Seite (c3_loader.html) startet sie von dort.">App auf C3 speichern&hellip;</button>
+      <input type="file" id="app-file" accept=".html,text/html" hidden>
+      <progress id="fw-progress" max="1" value="0" hidden></progress>
+      <span class="status" id="gw-status"></span>
+    </div>
+    <div class="live" id="gw-info"></div>
+    <div class="live" id="gw-live"></div>
+    <div id="nodes" class="nodes"></div>
+    <div class="row wifi-form" id="wifi-form" hidden>
+      <label class="field">Modus <select id="wifi-mode"><option value="ap">C3 = Access Point</option><option value="sta">C3 tritt WLAN bei</option></select></label>
+      <label class="field">SSID <input type="text" id="wifi-ssid" size="14"></label>
+      <label class="field">Passwort <input type="password" id="wifi-pass" size="14" autocomplete="off"></label>
+      <label class="field">Kanal <input type="number" id="wifi-ch" min="1" max="13" value="6"></label>
+      <button id="wifi-save" type="button" class="btn">Speichern + C3 neu starten</button>
+    </div>
+    <div class="hint" id="gw-hint">Chrome oder Edge (Desktop). Firmware: <code>firmware/c3_artnet_gateway</code>. Im AP-Modus öffnet der C3 das WLAN &bdquo;ART-NET&ldquo;, die Knoten verbinden sich damit, der Laptop braucht kein Hotspot.</div>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <label class="field">Audio <select id="input-select"></select></label>
+      <label class="field" id="device-field" hidden>Gerät <select id="device-select"><option value="">Standard-Eingang</option></select></label>
+      <label class="field" id="file-field" hidden>Datei <input type="file" id="file-input" accept="audio/*"></label>
+      <button id="start-btn" type="button" class="toggle">Start</button>
+      <button id="loop-btn" type="button" class="btn" disabled title="Keine neuen Daten mehr, die letzten 8 s wiederholen: gleicher Input zum Vergleichen von Einstellungen.">Letzte 8 s loopen</button>
+      <span class="status" id="input-status"></span>
+    </div>
+    <div class="hint" id="input-hint"></div>
+  </div>
+
+  <div class="charts-row">
+    <div class="panel chart-panel">
+      <div class="row chart-head">
+        <h2>1. Spektrum</h2>
+        <select id="spectrum-mode">
+          <option value="spectrum">Spektrum</option>
+          <option value="spectrogram">Spektrogramm</option>
+        </select>
+      </div>
+      <div class="chart-wrap" id="spectrum"></div>
+      <div class="chart-wrap" id="spectrogram" hidden></div>
+      <p class="chart-caption" id="caption-spectrum">Was die Berechnung alle 10&nbsp;ms als <code>frame.mag</code> bekommt.</p>
+      <p class="chart-caption" id="caption-spectrogram" hidden>Die letzten 8&nbsp;s von <code>frame.mag</code>, gleiche Zeitachse wie die anderen Diagramme.</p>
+    </div>
+    <div class="panel chart-panel">
+      <h2>2. Signale</h2>
+      <div class="legend-row" id="signals-legend"></div>
+      <div class="chart-wrap" id="signals-chart"></div>
+      <p class="chart-caption">Alle Werte aus <code>plots</code>, 0&ndash;1.</p>
+    </div>
+    <div class="panel chart-panel">
+      <h2>3. Licht</h2>
+      <div class="light-row">
+        <div id="swatch" title="Doppelklick: Vollbild"></div>
+        <div class="light-readout">
+          <span class="value" id="light-value">0.00</span>
+          <button id="fullscreen-btn" type="button" class="btn">Vollbild &#x2922;</button>
+        </div>
+        <div class="chart-wrap" id="light-chart"></div>
+      </div>
+      <p class="chart-caption">Diese Farbe geht an alle aktiven Geräte.</p>
+    </div>
+  </div>
+
+  <div class="panel calc-panel">
+    <div class="calc-editor">
+      <div class="row">
+        <label class="field">Berechnung <select id="calc-select"></select></label>
+        <button id="calc-new" type="button" class="btn">Neu&hellip;</button>
+        <button id="calc-import" type="button" class="btn">Import .js</button>
+        <button id="calc-export" type="button" class="btn">Export .js</button>
+        <button id="calc-reset" type="button" class="btn" hidden>Original wiederherstellen</button>
+        <input type="file" id="calc-file-input" accept=".js,.mjs,text/javascript" hidden>
+        <span class="status" id="calc-status"></span>
+      </div>
+      <textarea id="calc-code" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
+      <div class="hint">
+        Läuft beim Tippen und wird im Browser gespeichert (localStorage), sobald es funktioniert. Gleiches Format wie live-light: <code>create(ctx)</code> gibt <code>(frame, p) =&gt; result</code> zurück, Hilfen in <code>ctx.lib</code>.
+      </div>
+    </div>
+    <div class="calc-params">
+      <div class="row">
+        <h2>Parameter</h2>
+        <button id="params-reset" type="button" class="btn">Reset</button>
+      </div>
+      <div id="params"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <h2>Ausgabegeräte (Art-Net)</h2>
+      <button id="add-device" type="button" class="btn">+ Gerät</button>
+      <button id="test-btn" type="button" class="btn" title="Weiß/Schwarz im Sekundentakt an alle aktiven Geräte, ohne Audio.">Testblitz</button>
+      <span class="live" id="tx-live"></span>
+    </div>
+    <div id="devices"></div>
+    <datalist id="node-list"></datalist>
+    <div class="hint">Layout = aufeinanderfolgende DMX-Kanäle ab Start-CH: <code>r</code>, <code>g</code>, <code>b</code>, <code>strobe</code> oder Konstante (<code>mode</code>/<code>on</code> = 255, <code>off</code> = 0, 0&ndash;255). Strobe-Knoten: <code>mode,strobe,r,g,b</code> ab CH19. WS2812: <code>r,g,b</code> &times; Pixelzahl.
+      <b>Ziel &bdquo;Alle Knoten&ldquo;</b>: jeder gefundene Knoten bekommt jedes Paket per Unicast und nimmt nur sein Universe. Unterschiedliche Kanalbelegungen also über verschiedene Universes trennen (Strobe U0, WS2812 U1). &bdquo;Feste IP&ldquo; bleibt für dedizierte Steuerung. Neue Farbe geht sofort raus, eine unveränderte wird 25&times;/s wiederholt.</div>
+  </div>
+
+  <div class="panel">
+    <h2>Gateway-Log</h2>
+    <pre id="gw-log"></pre>
+  </div>
+</div>
+<script type="module">
+
+// ===== generated.js =====
+const __generated = (() => {
+// GENERATED by tools/build.mjs from analyzer-worklet.js and calcs/*.js. Do not edit.
+const WORKLET_SRC = "// Runs on the audio thread (AudioWorklet). Every hop (hopMs of audio, exact\n// to the sample -- no timer jitter, not throttled when the tab is hidden) it\n// posts one analysis frame for the most recent `fftSize` samples:\n//\n//   { mag: Float32Array(fftSize / 2), rms: number }\n//\n// mag[k] is the amplitude at k * sampleRate / fftSize Hz (Blackman window,\n// scaled so a full-scale sine reads ~1.0). rms is over the same samples.\n//\n// Self-contained on purpose: worklet modules can't share the page's imports.\n\nclass HopAnalyzer extends AudioWorkletProcessor {\n  constructor(options) {\n    super();\n    const { hopMs = 10, fftSize = 2048 } = (options && options.processorOptions) || {};\n    if (fftSize < 2 || (fftSize & (fftSize - 1)) !== 0) throw new Error(\"fftSize must be a power of two\");\n    const n = fftSize;\n    this.n = n;\n    this.hop = Math.max(1, Math.round(sampleRate * hopMs / 1000));\n    this.untilHop = this.hop;\n    this.ring = new Float32Array(n); // last n samples; `pos` = oldest = next write\n    this.pos = 0;\n    this.re = new Float32Array(n);\n    this.im = new Float32Array(n);\n\n    this.window = new Float32Array(n);\n    let windowSum = 0;\n    for (let i = 0; i < n; i++) {\n      const x = (2 * Math.PI * i) / n;\n      this.window[i] = 0.42 - 0.5 * Math.cos(x) + 0.08 * Math.cos(2 * x);\n      windowSum += this.window[i];\n    }\n    this.scale = 2 / windowSum;\n\n    // FFT tables: bit-reversal permutation + twiddle factors e^(-2*pi*i*t/n).\n    const bits = Math.log2(n);\n    this.rev = new Uint32Array(n);\n    for (let i = 0; i < n; i++) {\n      let r = 0;\n      for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b);\n      this.rev[i] = r;\n    }\n    this.cos = new Float32Array(n / 2);\n    this.sin = new Float32Array(n / 2);\n    for (let t = 0; t < n / 2; t++) {\n      this.cos[t] = Math.cos((2 * Math.PI * t) / n);\n      this.sin[t] = -Math.sin((2 * Math.PI * t) / n);\n    }\n  }\n\n  process(inputs) {\n    const channels = inputs[0];\n    const nCh = channels ? channels.length : 0; // 0 while the source is silent/disconnected\n    const len = nCh ? channels[0].length : 128;\n    const ring = this.ring;\n    const mask = this.n - 1;\n    for (let i = 0; i < len; i++) {\n      let s = 0;\n      for (let c = 0; c < nCh; c++) s += channels[c][i];\n      ring[this.pos] = nCh > 1 ? s / nCh : s;\n      this.pos = (this.pos + 1) & mask;\n      if (--this.untilHop === 0) {\n        this.untilHop = this.hop;\n        this.analyze();\n      }\n    }\n    return true;\n  }\n\n  analyze() {\n    const { n, ring, re, im, window, rev, cos, sin, pos } = this;\n    const mask = n - 1;\n    let sumSq = 0;\n    for (let i = 0; i < n; i++) {\n      const s = ring[(pos + i) & mask];\n      sumSq += s * s;\n      re[rev[i]] = s * window[i];\n    }\n    im.fill(0);\n\n    for (let size = 2; size <= n; size <<= 1) {\n      const half = size >> 1;\n      const step = n / size;\n      for (let start = 0; start < n; start += size) {\n        for (let j = 0, t = 0; j < half; j++, t += step) {\n          const a = start + j;\n          const b = a + half;\n          const xr = re[b] * cos[t] - im[b] * sin[t];\n          const xi = re[b] * sin[t] + im[b] * cos[t];\n          re[b] = re[a] - xr;\n          im[b] = im[a] - xi;\n          re[a] += xr;\n          im[a] += xi;\n        }\n      }\n    }\n\n    const mag = new Float32Array(n / 2);\n    const scale = this.scale;\n    for (let k = 0; k < mag.length; k++) mag[k] = Math.sqrt(re[k] * re[k] + im[k] * im[k]) * scale;\n    this.port.postMessage({ mag, rms: Math.sqrt(sumSq / n) }, [mag.buffer]);\n  }\n}\n\nregisterProcessor(\"hop-analyzer\", HopAnalyzer);\n";
+const BUILTIN_CALCS = {
+ "bass-pulse": "// Brightness follows one frequency band (the kick drum by default):\n// instant attack, adjustable release, with a threshold so only real hits\n// get through. Hover the Spectrum chart to find band edges.\n\nexport const params = {\n  lowHz:     { label: \"Band from\", value: 40, min: 20, max: 500, step: 5, unit: \"Hz\" },\n  highHz:    { label: \"Band to\", value: 150, min: 40, max: 2000, step: 10, unit: \"Hz\" },\n  threshold: { label: \"Threshold\", value: 0.3, min: 0, max: 0.95, step: 0.01, hint: \"Band level below this stays dark.\" },\n  release:   { label: \"Release\", value: 150, min: 0, max: 1000, step: 10, unit: \"ms\" },\n  hue:       { label: \"Hue\", value: 20, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib }) {\n  const gain = lib.normalizer(8000); // band level relative to its recent peak\n  const envelope = lib.follower();\n\n  return (frame, p) => {\n    const band = gain(frame.band(p.lowHz, p.highHz));\n    const gated = lib.clamp01((band - p.threshold) / (1 - p.threshold));\n    const light = envelope(gated, p.release);\n    return { light, hue: p.hue, plots: { band, gated } };\n  };\n}\n",
+ "flash-adaptive-decay": "// Flash on every onset. The flash's shape slides continuously along one\n// axis, \"intensity\" (0..1), which follows the music. There are no genres or\n// categories, every value in between is its own blend:\n//\n//   intensity 0: hits ease in and float out, never fully on or off, and a\n//                soft glow breathes underneath.\n//   intensity 1: instant attack and a fast fade, like flash-decay. Each\n//                flash is as bright as its onset is strong.\n//   no music (speech): fades towards a nearly constant dim light.\n//\n// Intensity mostly answers \"where in THIS track are we?\" (breakdown,\n// build-up, drop), because tempo and brightness barely change within a track\n// and modern masters are loud all the way through. Three things are measured\n// over the last ~0.4 s and compared with the range the same track covered\n// over the last minute or so (0 = as low as it got, 1 = as high as it got):\n// - low: energy below 150 Hz (bass + kick). The drop is where it comes back.\n// - body: overall loudness.\n// - density: how much onset activity there is (rolls, hats, layers).\n// Intensity rises quickly (a drop registers in ~0.3 s) and falls slowly.\n// A little of the track's overall character (tempo, treble, absolute\n// loudness) is mixed in, see \"Track character\".\n// \"music\" = a regular beat or real bass (below 120 Hz). Speech has neither.\n\n// Flash shape at intensity 0 -> 1 (everything in between is interpolated).\nconst ATTACK_MS = [120, 10];    // ease-in time of a hit\nconst RELEASE_MS = [700, 35];   // half-life of the fade\nconst PEAK = [0.65, 1];         // how high a hit goes\nconst RELEASE_CURVE = 1.6;      // >1: the shortest fades are kept for the very top of the intensity\nconst DRIFT_S = 7;              // period of the floating glow's slow breathing\n\n// BPM estimation.\nconst BPM_MIN = 60, BPM_MAX = 200;\nconst BPM_PRIOR = 120;          // octave errors (70 vs 140) are settled towards this\nconst BPM_WINDOW = 512;         // frames of bass onsets looked at (~5 s)\nconst BPM_EVERY = 25;           // frames between estimates (~4 per second)\n\n// Section (position within the track).\nconst SECTION_WEIGHTS = { low: 0.6, body: 0.2, density: 0.2 };\nconst SHORT_MS = 400;           // how much of \"now\" is looked at\nconst MIN_RANGE_DB = 10;        // a track that varies less than this counts as flat (stays mid)\nconst SILENCE_DB = -70;         // quieter than this: silence, ignored (pauses between songs)\nconst START_RANGE_DB = 12;      // with no history yet, \"now\" is assumed to sit mid-way in this range\nconst RISE_MS = 300;            // intensity follows a rise this fast (a drop) ...\nconst FALL_MS = 1500;           // ... and a fall this slowly\n\n// Track character, S-curves: ~5% at the first value, 50% halfway, ~95% at the second.\nconst BPM_RANGE = [85, 140];\nconst BRIGHT_RANGE = [-1.7, -0.8];  // log10(treble / rest)\nconst LOUD_RANGE = [-24, -10];      // dBFS (RMS)\nconst BEAT_RANGE = [0.1, 0.3];      // beat regularity (autocorrelation peak)\nconst BASS_RANGE = [-0.3, 0.4];     // log10(bass / mids)\nconst FOLLOW_MS = 2500;             // how slowly the measures follow the music\n\nexport const params = {\n  auto: {\n    label: \"Follow the music\", value: true,\n    hint: \"On: intensity follows where the track is (breakdown, build-up, drop). Off: the Intensity slider sets it by hand.\",\n  },\n  character: {\n    label: \"Intensity\", value: 0.5, min: 0, max: 1, step: 0.05,\n    hint: \"0 = floating, 1 = sharp and flashy. With \\\"Follow the music\\\" on, it shifts what the music gives: 0.5 = unchanged, lower = floatier, higher = harsher.\",\n  },\n  strength: {\n    label: \"Spread\", value: 1.5, min: 0, max: 5, step: 0.1,\n    hint: \"With \\\"Follow the music\\\": stretches intensity away from the middle. 0 = always the middle, 1 = unstretched, higher = breakdowns reach 0 and drops reach 1 sooner.\",\n  },\n  memory: {\n    label: \"Track memory\", value: 60, min: 10, max: 300, step: 5, unit: \"s\",\n    hint: \"How long the loudest and quietest moments of the track are remembered as the reference. Too short: a long drop slowly stops counting as intense. Too long: the previous song is still the reference.\",\n  },\n  trackWeight: {\n    label: \"Track character\", value: 0.25, min: 0, max: 1, step: 0.05,\n    hint: \"How much the track as a whole (tempo, treble, absolute loudness) counts, next to the position within the track. 0 = only breakdown/build-up/drop, 1 = only the overall character.\",\n  },\n  float: {\n    label: \"Floating glow\", value: 0.3, min: 0, max: 0.6, step: 0.05,\n    hint: \"Slowly breathing base light at low intensity, so the light is never fully off. Fades out as intensity rises.\",\n  },\n  speech: {\n    label: \"Speech → dim light\", value: true,\n    hint: \"Without a beat and without bass (speech, podcasts), hold a constant dim light instead of flashing. Experimental.\",\n  },\n  speechLevel: {\n    label: \"Speech light level\", value: 0.15, min: 0, max: 0.5, step: 0.01,\n  },\n  limit: {\n    label: \"Energy limiting\", value: true,\n    hint: \"On: quiet passages are pushed down by the gamma below. Off: no limiting.\",\n  },\n  energyAvg: {\n    label: \"Energy averaging\", value: 10, min: 0, max: 180, step: 1, unit: \"s\",\n    hint: \"How slowly the loudness for the energy limiting follows the music. ~10-20 s = it compares whole sections (verse vs. drop), not single hits. The loudest part is remembered about twice as long.\",\n  },\n  gamma: {\n    label: \"Gamma (quiet passages)\", value: 3.2, min: 1, max: 5, step: 0.1,\n    hint: \"Used when energy limiting is on. light ^ gamma, sliding from 1 (loud) up to this value (quiet).\",\n  },\n  hue: { label: \"Hue\", value: 280, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib, hopMs }) {\n  const { clamp01, lerp } = lib;\n  // Logistic S-curve: smooth everywhere, never flat-clipped.\n  const soft = ([lo, hi], x) => 1 / (1 + Math.exp(-6 * ((x - (lo + hi) / 2) / (hi - lo))));\n  const between = ([a, b], t) => lerp(a, b, t);\n  const betweenLog = ([a, b], t) => Math.exp(lerp(Math.log(a), Math.log(b), t));\n\n  const onset = lib.onset();\n  const kickFlux = lib.flux(0, 150);   // bass onsets, for the BPM\n  const allFlux = lib.flux();          // all onset activity, for the density\n  const loudness = lib.normalizer();   // rms relative to its recent peak\n  const loudAvg = lib.smoother();\n  // For the limiting: the reference peak fades slower than the averaging, or\n  // a long quiet section would count as \"loud\" again after a few seconds.\n  const sectionLoudness = lib.normalizer();\n  const glowLevel = lib.smoother(400);  // what the floating glow breathes with\n\n  const brightAvg = lib.smoother(FOLLOW_MS, BRIGHT_RANGE[0]);\n  const rmsAvg = lib.smoother(FOLLOW_MS);\n  const bassAvg = lib.smoother(FOLLOW_MS, BASS_RANGE[1]);\n  const beatAvg = lib.smoother(FOLLOW_MS);\n  const logBpmAvg = lib.smoother(FOLLOW_MS, Math.log(BPM_PRIOR)); // log scale: a 70 <-> 140 flip glides\n  const trackAvg = lib.smoother(1500, 0.5);\n\n  // -- section: \"now\" against the range this track has covered -------------\n  // Each measure in dB, short-term, with a remembered high and low: a new\n  // extreme is taken at once, otherwise both slowly relax towards the present.\n  const toDb = (x) => 20 * Math.log10(x + 1e-9);\n  const measure = () => {\n    let now = null, hi = null, lo = null;\n    return (x, memoryMs) => {\n      if (toDb(x) < SILENCE_DB && now === null) return 0.5;\n      now = now === null ? x : x + (now - x) * lib.decay(SHORT_MS);\n      const db = toDb(now);\n      if (db < SILENCE_DB) return 0;  // silence: say \"low\", but don't let it set the reference\n      if (hi === null) { hi = db + START_RANGE_DB / 2; lo = db - START_RANGE_DB / 2; }\n      const relax = 1 - lib.decay(memoryMs);\n      hi = db > hi ? db : hi + (db - hi) * relax;\n      lo = db < lo ? db : lo + (db - lo) * relax;\n      const range = Math.max(hi - lo, MIN_RANGE_DB);\n      return clamp01(0.5 + (db - (hi + lo) / 2) / range);\n    };\n  };\n  const lowM = measure(), bodyM = measure(), densityM = measure();\n  let section = 0.5;\n  const musicAvg = lib.smoother(1500, 1);\n\n  // -- BPM: autocorrelation of the bass onset curve -------------------------\n  const ring = new Float32Array(BPM_WINDOW);\n  const centered = new Float32Array(BPM_WINDOW);\n  let ringPos = 0, frames = 0, bpm = BPM_PRIOR, beat = 0;\n  const lagMin = Math.round(60000 / BPM_MAX / hopMs);\n  const lagMax = Math.round(60000 / BPM_MIN / hopMs);\n  const estimateBpm = () => {\n    let mean = 0;\n    for (let i = 0; i < BPM_WINDOW; i++) mean += ring[i];\n    mean /= BPM_WINDOW;\n    for (let i = 0; i < BPM_WINDOW; i++) centered[i] = ring[(ringPos + i) % BPM_WINDOW] - mean;\n    const corr = (lag) => {\n      let s = 0;\n      for (let i = lag; i < BPM_WINDOW; i++) s += centered[i] * centered[i - lag];\n      return s / (BPM_WINDOW - lag);\n    };\n    const zero = corr(0);\n    if (zero <= 1e-12) { beat = 0; return; }\n    let best = -Infinity, bestLag = 0, bestR = 0;\n    for (let lag = lagMin; lag <= lagMax; lag++) {\n      const r = corr(lag) / zero;\n      const octaves = Math.log2(60000 / (lag * hopMs) / BPM_PRIOR);\n      const score = r * Math.exp(-0.5 * (octaves / 0.7) ** 2);\n      if (score > best) { best = score; bestLag = lag; bestR = r; }\n    }\n    beat = clamp01(bestR);\n    if (beat > BEAT_RANGE[0]) bpm = 60000 / (bestLag * hopMs);\n  };\n\n  let held = 0, env = 0;\n\n  return (frame, p) => {\n    const hit = onset(frame.mag);\n    const level = loudness(frame.rms);\n\n    ring[ringPos] = kickFlux(frame.mag);\n    ringPos = (ringPos + 1) % BPM_WINDOW;\n    if (++frames % BPM_EVERY === 0 && frames >= BPM_WINDOW / 2) estimateBpm();\n\n    // -- section: breakdown (0) ... drop (1) ------------------------------\n    const memoryMs = 1000 * p.memory;\n    const low = lowM(frame.band(30, 150), memoryMs);\n    const body = bodyM(frame.rms, memoryMs);\n    const density = densityM(allFlux(frame.mag), memoryMs);\n    const w = SECTION_WEIGHTS;\n    const target = (w.low * low + w.body * body + w.density * density) / (w.low + w.body + w.density);\n    section = target + (section - target) * lib.decay(target > section ? RISE_MS : FALL_MS);\n\n    // -- track character: calm (0) ... hard (1) ----------------------------\n    const beatF = soft(BEAT_RANGE, beatAvg(beat));\n    const smoothBpm = Math.exp(logBpmAvg(Math.log(bpm)));\n    const tempo = lerp(0.5, soft(BPM_RANGE, smoothBpm), beatF);  // weak beat: tempo counts less\n    const treble = frame.band(4000, 12000) / (frame.band(40, 4000) + 1e-9);\n    const bright = soft(BRIGHT_RANGE, brightAvg(Math.log10(treble + 1e-9)));\n    const loud = soft(LOUD_RANGE, 20 * Math.log10(rmsAvg(frame.rms) + 1e-9));\n    const track = trackAvg((tempo + bright + loud) / 3);\n\n    const followed = lerp(section, track, p.trackWeight);\n    const c = p.auto ? clamp01(0.5 + (followed - 0.5) * p.strength + (p.character - 0.5)) : p.character;\n\n    const bassRatio = frame.band(30, 120) / (frame.band(120, 4000) + 1e-9);\n    const bass = soft(BASS_RANGE, bassAvg(Math.log10(bassRatio + 1e-9)));\n\n    // -- music or speech? --------------------------------------------------\n    const music = musicAvg(Math.max(beatF, bass));\n\n    // -- envelope with this style ----------------------------------------\n    held = Math.max(hit * between(PEAK, c), held * lib.decay(betweenLog(RELEASE_MS, c ** RELEASE_CURVE)));\n    // The attack eases the rise in (and rounds off the fall) at low intensity\n    // and shrinks to ATTACK_MS[1] at full intensity.\n    env = held + (env - held) * lib.decay(lerp(ATTACK_MS[1], ATTACK_MS[0], (1 - c) * (1 - c)));\n\n    // -- floating glow underneath -----------------------------------------\n    const breathe = 0.75 + 0.25 * Math.sin((2 * Math.PI * frame.time) / DRIFT_S);\n    const floor = p.float * (1 - c) * breathe * clamp01(glowLevel(level) * 1.5);\n    let light = floor + (1 - floor) * env;\n\n    const sectionLevel = loudAvg(sectionLoudness(frame.rms, Math.max(5000, 2000 * p.energyAvg)), 1000 * p.energyAvg);\n    if (p.limit) light = Math.pow(light, lerp(p.gamma, 1, sectionLevel));\n\n    // Speech: a constant dim light (only while there is sound at all).\n    if (p.speech) light = lerp(p.speechLevel * (frame.rms > 1e-4 ? 1 : 0), light, music);\n\n    return {\n      light,\n      hue: p.hue,\n      plots: { onset: hit, intensity: c, section, track, low, body, density, music },\n    };\n  };\n}\n",
+ "flash-attack-decay": "// flash-decay with an attack that rounds every flash into a soft hill:\n// rise, top and fall all curve smoothly, with no kink at the peak (the\n// same shape as flash-adaptive-decay at low intensity).\n//\n// How: the flash itself works as in flash-decay (jumps to the hit, fades out\n// with \"Decay\"). That curve is then smoothed with \"Attack\" as the half-life,\n// so it rises gently, rounds off at the top and eases into the fade. The\n// longer the attack compared with the decay, the rounder and lower the\n// hills; with attack 0 it is exactly flash-decay.\n// Loud passages fade out faster and use the full brightness range; quiet\n// passages fade out slower and are pushed down by a gamma curve.\n\nexport const params = {\n  attack: {\n    label: \"Attack\", value: 60, min: 0, max: 1000, step: 5, unit: \"ms\",\n    hint: \"How gently a flash rises and how round its top is (half-life of the smoothing). 0 = instant, like flash-decay. Longer = softer hills that also peak a little lower.\",\n  },\n  decay: {\n    label: \"Decay\", value: 150, min: 0, max: 2000, step: 10, unit: \"ms\",\n    hint: \"Half-life of the fade after a flash, at medium loudness. Loud moments fade up to 2x faster, quiet ones hold up to 2x longer.\",\n  },\n  energyAvg: {\n    label: \"Energy averaging\", value: 10, min: 0, max: 180, step: 1, unit: \"s\",\n    hint: \"How slowly the loudness average (which drives gamma) follows the music. Larger = steadier, a single loud hit barely moves it.\",\n  },\n  gamma: {\n    label: \"Gamma (quiet passages)\", value: 3.2, min: 1, max: 5, step: 0.1,\n    hint: \"light ^ gamma. Slides from 1 (loud: linear, full spread) up to this value (quiet: low values crushed).\",\n  },\n  hue: { label: \"Hue\", value: 280, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib }) {\n  const onset = lib.onset();         // 0..1, spikes when the spectrum suddenly grows\n  const loudness = lib.normalizer(); // rms relative to its own recent peak, 0..1\n  const average = lib.smoother();\n  let flash = 0;  // the flash-decay curve\n  let light = 0;  // that curve, smoothed by the attack\n\n  return (frame, p) => {\n    const hit = onset(frame.mag);\n    const energy = loudness(frame.rms);\n\n    flash = Math.max(hit, flash * lib.decay(p.decay * lib.lerp(2, 0.5, energy)));\n    light = flash + (light - flash) * lib.decay(p.attack);\n\n    const level = average(energy, 1000 * p.energyAvg);\n    const gamma = lib.lerp(p.gamma, 1, level);\n\n    return {\n      light: Math.pow(light, gamma),\n      hue: p.hue,\n      plots: { onset: hit, envelope: light, energy, \"energy avg\": level },\n    };\n  };\n}\n",
+ "flash-auto": "// The earlier approach of flash-adaptive-decay, kept as its own calculation:\n// intensity comes from the track's overall character (tempo, treble,\n// loudness), not from the position within the track (breakdown vs. drop).\n//\n// Flash on every onset. The flash's shape slides continuously along one\n// axis, \"intensity\" (0..1), which follows the music. There are no genres or\n// categories, every value in between is its own blend:\n//\n//   intensity 0: hits ease in and float out, never fully on or off, and a\n//                soft glow breathes underneath.\n//   intensity 1: instant attack and a fast fade, like flash-decay. Each\n//                flash is as bright as its onset is strong.\n//   no music (speech): fades towards a nearly constant dim light.\n//\n// Intensity is the average of three smooth measures, each plotted:\n// - tempo: BPM from the autocorrelation of the bass onsets (~5 s). It counts\n//   only as much as the beat is regular (\"beat\", 0 = no beat at all).\n// - treble: how much high-frequency content there is.\n// - loud: how loud the signal is.\n// Above the middle, intensity only rises as far as \"kick\" allows: the share\n// of onset energy below 150 Hz. Fast treble without a boom stays moderate.\n// Each one goes through a soft S-curve (no hard edges), so intensity never\n// jumps. \"music\" = a regular beat or real bass (below 120 Hz). Speech has\n// neither.\n\n// Flash shape at intensity 0 -> 1 (everything in between is interpolated).\nconst ATTACK_MS = [120, 10];    // ease-in time of a hit\nconst RELEASE_MS = [700, 35];   // half-life of the fade\nconst PEAK = [0.65, 1];         // how high a hit goes\nconst RELEASE_CURVE = 1.6;      // >1: the shortest fades are kept for the very top of the intensity\nconst DRIFT_S = 7;              // period of the floating glow's slow breathing\n\n// BPM estimation.\nconst BPM_MIN = 60, BPM_MAX = 200;\nconst BPM_PRIOR = 120;          // octave errors (70 vs 140) are settled towards this\nconst BPM_WINDOW = 512;         // frames of bass onsets looked at (~5 s)\nconst BPM_EVERY = 25;           // frames between estimates (~4 per second)\n\n// S-curves: each measure is ~5% at the first value, 50% halfway and ~95% at the second.\nconst BPM_RANGE = [85, 140];\nconst BRIGHT_RANGE = [-1.7, -0.8];  // log10(treble / rest)\nconst LOUD_RANGE = [-24, -10];      // dBFS (RMS)\nconst BEAT_RANGE = [0.1, 0.3];      // beat regularity (autocorrelation peak)\nconst BASS_RANGE = [-0.3, 0.4];     // log10(bass / mids)\nconst KICK_RANGE = [0.05, 0.3];     // share of all onset energy that happens below 150 Hz\nconst FOLLOW_MS = 2500;             // how slowly the measures follow the music\n\nexport const params = {\n  auto: {\n    label: \"Follow the music\", value: true,\n    hint: \"On: intensity follows tempo, treble and loudness. Off: the Intensity slider sets it by hand.\",\n  },\n  character: {\n    label: \"Intensity\", value: 0.75, min: 0, max: 1, step: 0.05,\n    hint: \"0 = floating, 1 = sharp and flashy. With \\\"Follow the music\\\" on, it shifts what the music gives: 0.5 = unchanged, lower = floatier, higher = harsher.\",\n  },\n  strength: {\n    label: \"Spread\", value: 3, min: 0, max: 5, step: 0.1,\n    hint: \"With \\\"Follow the music\\\": how strongly the music moves intensity away from the middle. The three measures rarely all agree, so their average stays near 0.5; spread stretches it so calm music really reaches 0 and hard music really reaches 1. 0 = always the middle, 1 = unstretched, higher = reaches the ends sooner.\",\n  },\n  float: {\n    label: \"Floating glow\", value: 0.3, min: 0, max: 0.6, step: 0.05,\n    hint: \"Slowly breathing base light at low intensity, so the light is never fully off. Fades out as intensity rises.\",\n  },\n  speech: {\n    label: \"Speech → dim light\", value: true,\n    hint: \"Without a beat and without bass (speech, podcasts), hold a constant dim light instead of flashing. Experimental.\",\n  },\n  speechLevel: {\n    label: \"Speech light level\", value: 0.15, min: 0, max: 0.5, step: 0.01,\n  },\n  limit: {\n    label: \"Energy limiting\", value: true,\n    hint: \"On: quiet passages are pushed down by the gamma below. Off: no limiting.\",\n  },\n  energyAvg: {\n    label: \"Energy averaging\", value: 10, min: 0, max: 180, step: 1, unit: \"s\",\n    hint: \"How slowly the loudness for the energy limiting follows the music. ~10-20 s = it compares whole sections (verse vs. drop), not single hits. The loudest part is remembered about twice as long.\",\n  },\n  gamma: {\n    label: \"Gamma (quiet passages)\", value: 3.2, min: 1, max: 5, step: 0.1,\n    hint: \"Used when energy limiting is on. light ^ gamma, sliding from 1 (loud) up to this value (quiet).\",\n  },\n  hue: { label: \"Hue\", value: 280, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib, hopMs }) {\n  const { clamp01, lerp } = lib;\n  // Logistic S-curve: smooth everywhere, never flat-clipped.\n  const soft = ([lo, hi], x) => 1 / (1 + Math.exp(-6 * ((x - (lo + hi) / 2) / (hi - lo))));\n  const between = ([a, b], t) => lerp(a, b, t);\n  const betweenLog = ([a, b], t) => Math.exp(lerp(Math.log(a), Math.log(b), t));\n\n  const onset = lib.onset();\n  const kickFlux = lib.flux(0, 150);   // bass onsets, for the BPM and the kick share\n  const allFlux = lib.flux();\n  const loudness = lib.normalizer();   // rms relative to its recent peak\n  const loudAvg = lib.smoother();\n  // For the limiting: the reference peak fades slower than the averaging, or\n  // a long quiet section would count as \"loud\" again after a few seconds.\n  const sectionLoudness = lib.normalizer();\n  const glowLevel = lib.smoother(400);  // what the floating glow breathes with\n\n  const brightAvg = lib.smoother(FOLLOW_MS, BRIGHT_RANGE[0]);\n  const rmsAvg = lib.smoother(FOLLOW_MS);\n  const bassAvg = lib.smoother(FOLLOW_MS, BASS_RANGE[1]);\n  const beatAvg = lib.smoother(FOLLOW_MS);\n  const kickAvg = lib.smoother(FOLLOW_MS);\n  const allAvg = lib.smoother(FOLLOW_MS);\n  const logBpmAvg = lib.smoother(FOLLOW_MS, Math.log(BPM_PRIOR)); // log scale: a 70 <-> 140 flip glides\n  const intensityAvg = lib.smoother(1500, 0.5);\n  const musicAvg = lib.smoother(1500, 1);\n\n  // -- BPM: autocorrelation of the bass onset curve -------------------------\n  const ring = new Float32Array(BPM_WINDOW);\n  const centered = new Float32Array(BPM_WINDOW);\n  let ringPos = 0, frames = 0, bpm = BPM_PRIOR, beat = 0;\n  const lagMin = Math.round(60000 / BPM_MAX / hopMs);\n  const lagMax = Math.round(60000 / BPM_MIN / hopMs);\n  const estimateBpm = () => {\n    let mean = 0;\n    for (let i = 0; i < BPM_WINDOW; i++) mean += ring[i];\n    mean /= BPM_WINDOW;\n    for (let i = 0; i < BPM_WINDOW; i++) centered[i] = ring[(ringPos + i) % BPM_WINDOW] - mean;\n    const corr = (lag) => {\n      let s = 0;\n      for (let i = lag; i < BPM_WINDOW; i++) s += centered[i] * centered[i - lag];\n      return s / (BPM_WINDOW - lag);\n    };\n    const zero = corr(0);\n    if (zero <= 1e-12) { beat = 0; return; }\n    let best = -Infinity, bestLag = 0, bestR = 0;\n    for (let lag = lagMin; lag <= lagMax; lag++) {\n      const r = corr(lag) / zero;\n      const octaves = Math.log2(60000 / (lag * hopMs) / BPM_PRIOR);\n      const score = r * Math.exp(-0.5 * (octaves / 0.7) ** 2);\n      if (score > best) { best = score; bestLag = lag; bestR = r; }\n    }\n    beat = clamp01(bestR);\n    if (beat > BEAT_RANGE[0]) bpm = 60000 / (bestLag * hopMs);\n  };\n\n  let held = 0, env = 0;\n\n  return (frame, p) => {\n    const hit = onset(frame.mag);\n    const level = loudness(frame.rms);\n\n    const kf = kickFlux(frame.mag);\n    const kick = soft(KICK_RANGE, kickAvg(kf) / (allAvg(allFlux(frame.mag)) + 1e-12));\n    ring[ringPos] = kf;\n    ringPos = (ringPos + 1) % BPM_WINDOW;\n    if (++frames % BPM_EVERY === 0 && frames >= BPM_WINDOW / 2) estimateBpm();\n\n    // -- intensity, 0..1 --------------------------------------------------\n    const beatF = soft(BEAT_RANGE, beatAvg(beat));\n    const smoothBpm = Math.exp(logBpmAvg(Math.log(bpm)));\n    const tempo = lerp(0.5, soft(BPM_RANGE, smoothBpm), beatF);  // weak beat: tempo counts less\n    const treble = frame.band(4000, 12000) / (frame.band(40, 4000) + 1e-9);\n    const bright = soft(BRIGHT_RANGE, brightAvg(Math.log10(treble + 1e-9)));\n    const loud = soft(LOUD_RANGE, 20 * Math.log10(rmsAvg(frame.rms) + 1e-9));\n    const bassRatio = frame.band(30, 120) / (frame.band(120, 4000) + 1e-9);\n    const bass = soft(BASS_RANGE, bassAvg(Math.log10(bassRatio + 1e-9)));\n    // Above the middle only as far as there is a kick to carry it: fast hats\n    // without a \"boom\" stay moderate. Below the middle, the kick doesn't matter.\n    const mix = (tempo + bright + loud) / 3 - 0.5;\n    const followed = intensityAvg(0.5 + (mix > 0 ? mix * kick : mix));\n    const c = p.auto ? clamp01(0.5 + (followed - 0.5) * p.strength + (p.character - 0.5)) : p.character;\n\n    // -- music or speech? --------------------------------------------------\n    const music = musicAvg(Math.max(beatF, bass));\n\n    // -- envelope with this style ----------------------------------------\n    held = Math.max(hit * between(PEAK, c), held * lib.decay(betweenLog(RELEASE_MS, c ** RELEASE_CURVE)));\n    // The attack eases the rise in (and rounds off the fall) at low intensity\n    // and shrinks to ATTACK_MS[1] at full intensity.\n    env = held + (env - held) * lib.decay(lerp(ATTACK_MS[1], ATTACK_MS[0], (1 - c) * (1 - c)));\n\n    // -- floating glow underneath -----------------------------------------\n    const breathe = 0.75 + 0.25 * Math.sin((2 * Math.PI * frame.time) / DRIFT_S);\n    const floor = p.float * (1 - c) * breathe * clamp01(glowLevel(level) * 1.5);\n    let light = floor + (1 - floor) * env;\n\n    const sectionLevel = loudAvg(sectionLoudness(frame.rms, Math.max(5000, 2000 * p.energyAvg)), 1000 * p.energyAvg);\n    if (p.limit) light = Math.pow(light, lerp(p.gamma, 1, sectionLevel));\n\n    // Speech: a constant dim light (only while there is sound at all).\n    if (p.speech) light = lerp(p.speechLevel * (frame.rms > 1e-4 ? 1 : 0), light, music);\n\n    return {\n      light,\n      hue: p.hue,\n      plots: { onset: hit, intensity: c, \"bpm / 200\": smoothBpm / 200, beat, music, treble: bright, loud, kick },\n    };\n  };\n}\n",
+ "flash-decay": "// Flash on every onset, then fade out. Loud passages fade faster and use the\n// full brightness range; quiet passages fade slower and are pushed down by\n// a gamma curve, so they read as one calm glow instead of flickering.\n\nexport const params = {\n  decay: {\n    label: \"Decay\", value: 50, min: 0, max: 1000, step: 10, unit: \"ms\",\n    hint: \"Half-life of the fade after a flash, at medium loudness. Loud moments fade up to 2x faster, quiet ones hold up to 2x longer.\",\n  },\n  energyAvg: {\n    label: \"Energy averaging\", value: 10, min: 0, max: 180, step: 1, unit: \"s\",\n    hint: \"How slowly the loudness average (which drives gamma) follows the music. Larger = steadier, a single loud hit barely moves it.\",\n  },\n  gamma: {\n    label: \"Gamma (quiet passages)\", value: 3.2, min: 1, max: 5, step: 0.1,\n    hint: \"light ^ gamma. Slides from 1 (loud: linear, full spread) up to this value (quiet: low values crushed).\",\n  },\n  hue: { label: \"Hue\", value: 280, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib }) {\n  const onset = lib.onset();         // 0..1, spikes when the spectrum suddenly grows\n  const loudness = lib.normalizer(); // rms relative to its own recent peak, 0..1\n  const average = lib.smoother();\n  let light = 0;\n\n  return (frame, p) => {\n    const hit = onset(frame.mag);\n    const energy = loudness(frame.rms);\n\n    const halfLife = p.decay * lib.lerp(2, 0.5, energy);\n    light = Math.max(hit, light * lib.decay(halfLife));\n\n    const level = average(energy, 1000 * p.energyAvg); // slider is in seconds, smoother takes ms\n    const gamma = lib.lerp(p.gamma, 1, level);\n\n    return {\n      light: Math.pow(light, gamma),\n      hue: p.hue,\n      plots: { onset: hit, energy, \"energy avg\": level },\n    };\n  };\n}\n",
+ "spectrum-color": "// Color from the spectrum: bass drives red, mids drive green, treble drives\n// blue. Shows how to return a direct { rgb } instead of brightness + hue.\n\nexport const params = {\n  lowMid:   { label: \"Bass / mid split\", value: 250, min: 60, max: 1000, step: 10, unit: \"Hz\" },\n  midHigh:  { label: \"Mid / treble split\", value: 2500, min: 500, max: 8000, step: 50, unit: \"Hz\" },\n  release:  { label: \"Release\", value: 120, min: 0, max: 1000, step: 10, unit: \"ms\" },\n  contrast: { label: \"Contrast\", value: 2, min: 0.5, max: 4, step: 0.1, hint: \"Exponent on each channel: higher = only the peaks light up.\" },\n};\n\nexport function create({ lib }) {\n  const channels = [0, 1, 2].map(() => ({ gain: lib.normalizer(8000), envelope: lib.follower() }));\n\n  return (frame, p) => {\n    const edges = [30, p.lowMid, p.midHigh, 12000];\n    const rgb = channels.map((c, i) => {\n      const level = c.gain(frame.band(edges[i], edges[i + 1]));\n      return Math.pow(c.envelope(level, p.release), p.contrast);\n    });\n    return { rgb, plots: { bass: rgb[0], mid: rgb[1], treble: rgb[2] } };\n  };\n}\n"
+};
+
+return { WORKLET_SRC, BUILTIN_CALCS };
+})();
+
+// ===== audio.js =====
+const __audio = (() => {
+// Audio in: where the sound comes from (INPUTS) and the Web Audio graph that
+// turns it into analysis frames (AudioFeed).
+//
+//   input source --> "hop-analyzer" worklet --> onFrame(mag, rms) every hop
+//
+// Adding an input = one entry in INPUTS whose open() returns
+// { node, stop(), onEnded? }.
+
+const { WORKLET_SRC } = __generated;
+// The worklet comes from a string (generated.js) as a data: URL, so the page
+// also works as a single file opened from disk (file://), where addModule()
+// can load neither a sibling file nor a blob: URL (opaque origin).
+const workletUrl = () => "data:text/javascript;charset=utf-8," + encodeURIComponent(WORKLET_SRC);
+
+const RAW_AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+
+const INPUTS = [
+  {
+    id: "tab",
+    label: "Browser-Tab (Tab-Audio)",
+    hint: "Der Dialog öffnet direkt bei den Tabs, „Tab-Audio teilen“ ist vorausgewählt: Tab anklicken, Teilen. Digital, funktioniert auch mit Kopfhörern. Nur der Ton wird genutzt, das Bild wird sofort verworfen.",
+    open: (ac) => displayAudio(ac, "browser"),
+  },
+  {
+    id: "screen",
+    label: "Ganzer Bildschirm + Systemaudio",
+    hint: "Für Desktop-Apps (Spotify, VLC, Spiele): Bildschirm wählen, „Systemaudio teilen“ an lassen, Teilen. Windows/ChromeOS. Nur der Ton wird genutzt.",
+    open: (ac) => displayAudio(ac, "monitor"),
+  },
+  {
+    id: "device",
+    label: "Audio-Eingang (Line-in / Loopback)",
+    hint: "Ein Eingangsgerät ohne Echo-/Rausch-/Pegelautomatik. Gedacht für Loopback-Quellen (Stereomix, später der S3 als USB-Audiogerät), nicht fürs Mikrofon. Freigabe einmalig, danach ohne Dialog.",
+    async open(ac, { deviceId }) {
+      const audio = deviceId ? { ...RAW_AUDIO, deviceId: { exact: deviceId } } : RAW_AUDIO;
+      const stream = await navigator.mediaDevices.getUserMedia({ audio });
+      return streamInput(ac, stream, stream.getAudioTracks()[0]);
+    },
+  },
+  {
+    id: "file",
+    label: "Audio file (looped)",
+    hint: "Plays a local audio file in a loop -- repeatable input for tuning a calculation.",
+    async open(ac, { file }) {
+      if (!file) throw new Error("choose an audio file first");
+      const url = URL.createObjectURL(file);
+      const el = new Audio(url);
+      el.loop = true;
+      const node = ac.createMediaElementSource(el);
+      node.connect(ac.destination); // audible, unlike captured tab audio (which the tab already plays)
+      try {
+        await el.play();
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        throw new Error("could not play that file: " + err.message);
+      }
+      return { node, stop() { el.pause(); node.disconnect(); URL.revokeObjectURL(url); } };
+    },
+  },
+  {
+    id: "test",
+    label: "Test signal (silent, 120 BPM)",
+    hint: "A synthetic kick + hi-hat pattern fed straight into the analysis -- checks the whole chain without any audio source.",
+    async open(ac) {
+      const node = ac.createBufferSource();
+      node.buffer = testPattern(ac);
+      node.loop = true;
+      node.start();
+      return { node, stop() { node.stop(); } };
+    },
+  },
+];
+
+// getDisplayMedia with the dialog pre-set: which pane opens first
+// (displaySurface), audio ticked (systemAudio / tab audio is on by default),
+// this tab hidden (selfBrowserSurface). The picker itself can't be skipped:
+// Chrome requires it for every capture.
+async function displayAudio(ac, surface) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    throw new Error("dieser Browser kann keine Tab-/Bildschirm-Audioaufnahme (getDisplayMedia): Chrome oder Edge am Desktop verwenden");
+  }
+  const stream = await navigator.mediaDevices.getDisplayMedia({
+    video: { displaySurface: surface, frameRate: 1, width: 320, height: 180 },
+    audio: { ...RAW_AUDIO, suppressLocalAudioPlayback: false },
+    systemAudio: "include",
+    selfBrowserSurface: "exclude",
+    surfaceSwitching: "include",
+    monitorTypeSurfaces: surface === "monitor" ? "include" : "exclude",
+    preferCurrentTab: false,
+  });
+  const track = stream.getAudioTracks()[0];
+  if (!track) {
+    for (const t of stream.getTracks()) t.stop();
+    throw new Error(surface === "browser"
+      ? "kein Ton in der Freigabe: einen Tab wählen und „Tab-Audio teilen“ anlassen"
+      : "kein Ton in der Freigabe: „Systemaudio teilen“ anlassen (geht nur bei „Gesamter Bildschirm“)");
+  }
+  for (const t of stream.getVideoTracks()) t.stop(); // audio only
+  return streamInput(ac, stream, track);
+}
+
+function streamInput(ac, stream, track) {
+  const input = {
+    node: ac.createMediaStreamSource(new MediaStream([track])),
+    onEnded: null, // set by AudioFeed
+    stop() { for (const t of stream.getTracks()) t.stop(); },
+  };
+  // Fires when sharing is stopped from the browser's own UI / the device is unplugged.
+  track.addEventListener("ended", () => { if (input.onEnded) input.onEnded(); });
+  return input;
+}
+
+// One 2-second bar: kick on every beat (pitch-swept sine), noise hat on the off-beats.
+function testPattern(ac) {
+  const sr = ac.sampleRate;
+  const buffer = ac.createBuffer(1, sr * 2, sr);
+  const data = buffer.getChannelData(0);
+  const beat = sr / 2;
+  let seed = 1;
+  const noise = () => ((seed = (seed * 16807) % 2147483647) / 1073741823.5) - 1;
+  for (let b = 0; b < 4; b++) {
+    for (let i = 0; i < beat; i++) {
+      const t = i / sr;
+      let s = 0.9 * Math.exp(-t * 18) * Math.sin(2 * Math.PI * (50 * t + (100 / 30) * (1 - Math.exp(-t * 30))));
+      const tHat = t - 0.25;
+      if (tHat >= 0) s += 0.25 * Math.exp(-tHat * 60) * noise();
+      data[b * beat + i] = s;
+    }
+  }
+  return buffer;
+}
+
+class AudioFeed {
+  // onFrame(mag: Float32Array, rms: number) once per hop, on the main thread.
+  // onStop(reason | null) when the feed ends for any reason.
+  constructor({ hopMs, fftSize, onFrame, onStop }) {
+    this.hopMs = hopMs;
+    this.fftSize = fftSize;
+    this.onFrame = onFrame;
+    this.onStop = onStop;
+    this.ac = null;
+    this.input = null;
+  }
+
+  get running() { return this.ac !== null; }
+  get sampleRate() { return this.ac ? this.ac.sampleRate : null; }
+
+  // Must be called from a user gesture (it creates the AudioContext and may
+  // open a permission / share dialog). Throws if the input can't be opened.
+  async start(inputId, options = {}) {
+    this.stop();
+    const spec = INPUTS.find((i) => i.id === inputId);
+    if (!spec) throw new Error("unknown input: " + inputId);
+
+    const ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
+    this.ac = ac;
+    try {
+      await ac.audioWorklet.addModule(workletUrl());
+      const analyzer = new AudioWorkletNode(ac, "hop-analyzer", {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        processorOptions: { hopMs: this.hopMs, fftSize: this.fftSize },
+      });
+      analyzer.port.onmessage = (ev) => {
+        if (this.ac === ac) this.onFrame(ev.data.mag, ev.data.rms);
+      };
+      // The analyzer only runs while it is pulled by the destination; its
+      // output is silence, the gain just makes that explicit.
+      const mute = ac.createGain();
+      mute.gain.value = 0;
+      analyzer.connect(mute).connect(ac.destination);
+
+      const input = await spec.open(ac, options);
+      if (this.ac !== ac) { input.stop(); return; } // stopped while the dialog was open
+      input.onEnded = () => { if (this.ac === ac) this.stop("the audio source ended"); };
+      input.node.connect(analyzer);
+      this.input = input;
+      await ac.resume();
+    } catch (err) {
+      if (this.ac === ac) this.stop();
+      throw err;
+    }
+  }
+
+  stop(reason = null) {
+    if (this.ac === null) return;
+    const { ac, input } = this;
+    this.ac = null;
+    this.input = null;
+    if (input) { try { input.stop(); } catch { /* already stopped */ } }
+    ac.close().catch(() => {});
+    this.onStop(reason);
+  }
+}
+
+// Audio input devices for the "device" input. Labels are only filled in
+// once the page has been granted microphone permission.
+async function listInputDevices() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return [];
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  return devices.filter((d) => d.kind === "audioinput");
+}
+
+return { INPUTS, AudioFeed, listInputDevices };
+})();
+
+// ===== lib.js =====
+const __lib = (() => {
+// Building blocks handed to every calculation as `ctx.lib`.
+//
+// Everything time-based takes milliseconds and is already tied to the hop
+// rate, so a calculation never has to think in "per frame" units. The
+// factories (smoother, follower, normalizer, flux, onset, boxcar) return a
+// small stateful function -- create them once inside `create(ctx)`, call
+// them once per frame inside the returned step function.
+
+const clamp01 = (x) => (x > 0 ? (x < 1 ? x : 1) : 0); // NaN -> 0
+
+// Writes r, g, b (0..1) into `out`. h in degrees, s and v in 0..1.
+function hsvToRgb(h, s, v, out) {
+  h = (((h % 360) + 360) % 360) / 60;
+  const i = Math.floor(h);
+  const f = h - i;
+  const p = v * (1 - s);
+  const q = v * (1 - f * s);
+  const t = v * (1 - (1 - f) * s);
+  switch (i % 6) {
+    case 0: out.r = v; out.g = t; out.b = p; break;
+    case 1: out.r = q; out.g = v; out.b = p; break;
+    case 2: out.r = p; out.g = v; out.b = t; break;
+    case 3: out.r = p; out.g = q; out.b = v; break;
+    case 4: out.r = t; out.g = p; out.b = v; break;
+    default: out.r = v; out.g = p; out.b = q;
+  }
+  return out;
+}
+
+function makeLib({ hopMs, binHz, nBins }) {
+  // Per-frame multiplier for an exponential decay with this half-life.
+  // 0 ms = instant (multiplier 0).
+  const decay = (halfLifeMs) => (halfLifeMs > 0 ? Math.pow(0.5, hopMs / halfLifeMs) : 0);
+
+  // One-pole low-pass (symmetric moving average). The half-life can be
+  // overridden per call, so it can follow a slider: avg(x, p.smoothing).
+  const smoother = (halfLifeMs = 100, initial = 0) => {
+    let y = initial;
+    return (x, ms = halfLifeMs) => (y = x + (y - x) * decay(ms));
+  };
+
+  // Envelope follower: rises with `attackMs`, falls with `releaseMs`.
+  // follower(300) = instant attack, 300 ms release (a classic flash + decay).
+  const follower = (releaseMs = 200, attackMs = 0) => {
+    let y = 0;
+    return (x, release = releaseMs, attack = attackMs) =>
+      (y = x + (y - x) * decay(x > y ? attack : release));
+  };
+
+  // Automatic gain: x divided by its own slowly-decaying peak -> 0..1
+  // whatever the input level is.
+  const normalizer = (halfLifeMs = 5000, floor = 1e-9) => {
+    let peak = 0;
+    return (x, ms = halfLifeMs) => {
+      peak = Math.max(x, peak * decay(ms));
+      return peak > floor ? clamp01(x / peak) : 0;
+    };
+  };
+
+  // Mean of the last n values.
+  const boxcar = (n = 3) => {
+    const buf = new Float32Array(Math.max(1, n | 0));
+    let i = 0, count = 0, sum = 0;
+    return (x) => {
+      sum += x - buf[i];
+      buf[i] = x;
+      i = (i + 1) % buf.length;
+      if (count < buf.length) count++;
+      return sum / count;
+    };
+  };
+
+  const bin = (hz) => Math.max(0, Math.min(nBins, Math.round(hz / binHz)));
+  const range = (loHz, hiHz) => {
+    const lo = Math.min(bin(loHz), nBins - 1);
+    return [lo, Math.max(lo + 1, bin(hiHz))];
+  };
+
+  // Mean spectrum amplitude between two frequencies.
+  const band = (mag, loHz, hiHz) => {
+    const [lo, hi] = range(loHz, hiHz);
+    let sum = 0;
+    for (let k = lo; k < hi; k++) sum += mag[k];
+    return sum / (hi - lo);
+  };
+
+  // Spectral flux: how much the spectrum (optionally just one band) grew
+  // since the previous frame. Raw, unnormalized -- see onset().
+  const flux = (loHz = 0, hiHz = Infinity) => {
+    const [lo, hi] = range(loHz, hiHz);
+    const prev = new Float32Array(hi - lo);
+    let primed = false;
+    return (mag) => {
+      let sum = 0;
+      if (primed) {
+        for (let k = lo; k < hi; k++) {
+          const d = mag[k] - prev[k - lo];
+          if (d > 0) sum += d;
+        }
+      }
+      prev.set(mag.subarray(lo, hi));
+      primed = true;
+      return sum;
+    };
+  };
+
+  // Ready-made onset detector, 0..1: spectral flux -> short smoothing ->
+  // automatic gain. Pass a band to react to only part of the spectrum,
+  // e.g. onset({ hiHz: 150 }) for kicks.
+  const onset = ({ loHz = 0, hiHz = Infinity, smooth = 3, normMs = 5000 } = {}) => {
+    const rise = flux(loHz, hiHz);
+    const avg = boxcar(smooth);
+    const norm = normalizer(normMs);
+    return (mag) => norm(avg(rise(mag)));
+  };
+
+  const lerp = (a, b, t) => a + (b - a) * t;
+
+  // [r, g, b] in 0..1, for returning { rgb: lib.hsv(...) }.
+  const hsv = (h, s, v) => {
+    const c = hsvToRgb(h, s, v, {});
+    return [c.r, c.g, c.b];
+  };
+
+  return { hopMs, binHz, nBins, clamp01, lerp, decay, smoother, follower, normalizer, boxcar, band, flux, onset, hsv };
+}
+
+return { clamp01, hsvToRgb, makeLib };
+})();
+
+// ===== calc.js =====
+const __calc = (() => {
+// Loading and running a calculation.
+//
+// A calculation is a tiny ES module (a file in calcs/, or whatever is in the
+// editor right now):
+//
+//   export const params = { decay: { label: "Decay", value: 200, min: 0, max: 1000, step: 10, unit: "ms" } };
+//   export function create(ctx) {            // ctx: { hopMs, sampleRate, fftSize, nBins, binHz, lib }
+//     // ...state lives here...
+//     return (frame, p) => {                 // frame: { mag, rms, time, band(loHz, hiHz) }, p: slider values
+//       return { light: 0.5, hue: 280, plots: { anything: 0.5 } };
+//     };
+//   }
+//
+// The step function may return:
+//   a number                      brightness 0..1 (white)
+//   { light, hue?, sat? }         brightness 0..1, hue in degrees (omit for white), saturation 0..1
+//   { rgb: [r, g, b] }            direct color, each 0..1
+// plus an optional `plots: { name: value }` -- every name becomes a line in
+// the Signals chart.
+
+const { clamp01, hsvToRgb } = __lib;
+class CalcError extends Error {
+  constructor(message, line = null) {
+    super(message);
+    this.name = "CalcError";
+    this.line = line; // 1-based line in the calculation's code, when known
+  }
+}
+
+const inBrowser = typeof document !== "undefined";
+
+// Imports a string of code as an ES module and returns its exports.
+// The blob URL is deliberately never revoked: stack traces of later runtime
+// errors point into it. A calc is a few KB; they go away with the page.
+async function importCode(code) {
+  if (!inBrowser) {
+    return import("data:text/javascript;charset=utf-8," + encodeURIComponent(code));
+  }
+  const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+  try {
+    return await import(url);
+  } catch (err) {
+    throw new CalcError(messageOf(err), lineFromStack(err) ?? (await locateSyntaxError(url)));
+  }
+}
+
+const messageOf = (err) => String(err && err.message ? err.message : err);
+
+// Line (1-based) of the innermost stack frame that is inside calculation
+// code, i.e. inside a module imported by importCode().
+function lineFromStack(err) {
+  const stack = err && typeof err.stack === "string" ? err.stack : "";
+  for (const row of stack.split("\n")) {
+    if (!row.includes("blob:") && !row.includes("data:text/javascript")) continue;
+    const match = /:(\d+):\d+\)?\s*$/.exec(row);
+    if (match) return parseInt(match[1], 10);
+  }
+  return null;
+}
+
+// import() rejects with a SyntaxError that carries no position in Chromium.
+// Loading the same URL through a <script type="module"> makes the browser
+// report the error to window.onerror *with* line number -- best effort,
+// resolves null if nothing arrives.
+function locateSyntaxError(url) {
+  return new Promise((resolve) => {
+    const script = document.createElement("script");
+    script.type = "module";
+    script.src = url;
+    const finish = (line) => {
+      clearTimeout(timer);
+      window.removeEventListener("error", onError, true);
+      script.remove();
+      resolve(line);
+    };
+    const onError = (ev) => {
+      if (ev.filename === url && ev.lineno) {
+        ev.preventDefault();
+        finish(ev.lineno);
+      }
+    };
+    const timer = setTimeout(() => finish(null), 500);
+    window.addEventListener("error", onError, true);
+    script.addEventListener("load", () => finish(null));
+    document.head.appendChild(script);
+  });
+}
+
+function normalizeParams(raw) {
+  if (raw == null) return [];
+  if (typeof raw !== "object") throw new CalcError("`params` must be an object like { name: { value, min, max } }");
+  return Object.entries(raw).map(([key, spec]) => {
+    if (typeof spec === "number" || typeof spec === "boolean") spec = { value: spec };
+    if (spec && typeof spec === "object" && typeof spec.value === "boolean") {
+      // A switch: shown as a checkbox, handed to the step function as 1 / 0.
+      return { key, label: spec.label || key, value: spec.value ? 1 : 0, min: 0, max: 1, step: 1,
+               unit: "", hint: spec.hint || "", toggle: true };
+    }
+    if (!spec || typeof spec !== "object" || !Number.isFinite(spec.value)) {
+      throw new CalcError(`param "${key}" needs a numeric \`value\``);
+    }
+    const min = Number.isFinite(spec.min) ? spec.min : Math.min(0, spec.value);
+    const max = Number.isFinite(spec.max) ? spec.max : Math.max(1, spec.value);
+    const step = spec.step > 0 ? spec.step : (max - min) / 100 || 1;
+    return {
+      key,
+      label: spec.label || key,
+      value: spec.value,
+      min, max, step,
+      unit: spec.unit || "",
+      hint: spec.hint || "",
+      toggle: false,
+    };
+  });
+}
+
+// code -> { create, params: [{ key, label, value, min, max, step, unit, hint, toggle }], description }
+async function compileCalc(code) {
+  let mod;
+  try {
+    mod = await importCode(code);
+  } catch (err) {
+    throw err instanceof CalcError ? err : new CalcError(messageOf(err), lineFromStack(err));
+  }
+  if (typeof mod.create !== "function") {
+    throw new CalcError("a calculation must `export function create(ctx)` that returns (frame, params) => result");
+  }
+  return {
+    create: mod.create,
+    params: normalizeParams(mod.params),
+    description: typeof mod.description === "string" ? mod.description : "",
+  };
+}
+
+// Slider values for a compiled calc: the stored value where it still fits
+// the declared range, else the declared default.
+function resolveValues(params, stored = {}) {
+  const values = {};
+  for (const p of params) {
+    const v = stored[p.key];
+    values[p.key] = Number.isFinite(v) && v >= p.min && v <= p.max ? v : p.value;
+  }
+  return values;
+}
+
+// One running instance of a calculation: owns its state (the closure made
+// by create()) and turns whatever step() returns into { r, g, b, light, plots }.
+// After a runtime error it stops calling the code and outputs black; `error`
+// says why.
+class CalcRunner {
+  constructor(def, ctx, values) {
+    this.values = values;
+    this.error = null;
+    this.out = { r: 0, g: 0, b: 0, light: 0, plots: null };
+    this.stepFn = null;
+    try {
+      const stepFn = def.create(ctx);
+      if (typeof stepFn !== "function") throw new Error("create(ctx) must return a function: (frame, params) => result");
+      this.stepFn = stepFn;
+    } catch (err) {
+      this.fail(err);
+    }
+  }
+
+  fail(err) {
+    this.error = new CalcError(messageOf(err), lineFromStack(err));
+    this.stepFn = null;
+    const out = this.out;
+    out.r = out.g = out.b = out.light = 0;
+    out.plots = null;
+  }
+
+  step(frame) {
+    const out = this.out;
+    if (this.stepFn === null) return out;
+    try {
+      const result = this.stepFn(frame, this.values);
+      if (typeof result === "number") {
+        out.r = out.g = out.b = clamp01(result);
+        out.plots = null;
+      } else if (result !== null && typeof result === "object") {
+        if (result.rgb) {
+          out.r = clamp01(result.rgb[0]);
+          out.g = clamp01(result.rgb[1]);
+          out.b = clamp01(result.rgb[2]);
+        } else if (result.hue == null) {
+          out.r = out.g = out.b = clamp01(result.light);
+        } else {
+          hsvToRgb(+result.hue || 0, result.sat == null ? 1 : clamp01(result.sat), clamp01(result.light), out);
+        }
+        out.plots = result.plots || null;
+      } else {
+        throw new Error("the step function must return a number or an object like { light, hue, plots }");
+      }
+      out.light = Math.max(out.r, out.g, out.b);
+    } catch (err) {
+      this.fail(err);
+    }
+    return out;
+  }
+}
+
+return { CalcError, compileCalc, resolveValues, CalcRunner };
+})();
+
+// ===== chart.js =====
+const __chart = (() => {
+// Canvas views: a rolling time-series chart, a spectrum and a spectrogram.
+// Both are passive -- main.js calls draw() from its animation-frame loop
+// whenever the engine has something new.
+
+const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+// Read once: getComputedStyle per series per frame is surprisingly expensive.
+const THEME = {
+  grid: cssVar("--gridline"),
+  muted: cssVar("--muted"),
+  playhead: cssVar("--text-secondary"),
+  text: cssVar("--text"),
+  series: ["--series-1", "--series-2", "--series-3", "--series-4", "--series-5"].map(cssVar),
+};
+const FONT = "11px system-ui, sans-serif";
+const DASHES = [[], [6, 4], [2, 3]];
+const PAD = { left: 30, right: 10, top: 10, bottom: 20 }; // shared, so all charts line up
+
+const dbOf = (amplitude) => 20 * Math.log10(amplitude + 1e-9);
+const hzLabel = (hz) => (hz >= 1000 ? (hz / 1000).toFixed(hz >= 10000 ? 0 : 1).replace(".0", "") + "k" : String(Math.round(hz)));
+const agoLabel = (seconds, digits) => (seconds ? "-" + seconds.toFixed(digits) + "s" : "now");
+
+// "-8s ... now" under a chart whose window is `windowS` seconds wide.
+function drawTimeAxis(ctx, size, windowS) {
+  const plotW = size.w - PAD.left - PAD.right;
+  ctx.fillStyle = THEME.muted;
+  ctx.textBaseline = "top";
+  ctx.textAlign = "center";
+  for (let t = 0; t <= 4; t++) {
+    const secondsAgo = windowS * (1 - t / 4);
+    ctx.fillText(agoLabel(secondsAgo, secondsAgo % 1 ? 1 : 0), PAD.left + (t / 4) * plotW, size.h - PAD.bottom + 5);
+  }
+}
+
+// Vertical line across the plot area (playhead, hover).
+function vLine(ctx, size, x, color, width) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.moveTo(x, PAD.top);
+  ctx.lineTo(x, size.h - PAD.bottom);
+  ctx.stroke();
+}
+
+// Color + dash for the i-th line of a chart: five validated colors, then
+// the same five dashed, so up to 15 lines stay distinguishable.
+function seriesStyle(i) {
+  return {
+    color: THEME.series[i % THEME.series.length],
+    dash: DASHES[Math.floor(i / THEME.series.length) % DASHES.length],
+  };
+}
+
+// Sizes a canvas to its wrapper (device-pixel sharp) and keeps it that way.
+function fitCanvas(wrap, height, onResize) {
+  const canvas = document.createElement("canvas");
+  wrap.appendChild(canvas);
+  const ctx = canvas.getContext("2d");
+  const size = { w: 0, h: height };
+  const resize = () => {
+    const dpr = window.devicePixelRatio || 1;
+    size.w = Math.max(50, wrap.clientWidth);
+    canvas.width = Math.round(size.w * dpr);
+    canvas.height = Math.round(height * dpr);
+    canvas.style.height = height + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    onResize();
+  };
+  new ResizeObserver(resize).observe(wrap);
+  resize();
+  return { canvas, ctx, size };
+}
+
+function makeTooltip(wrap) {
+  const el = document.createElement("div");
+  el.className = "tooltip";
+  wrap.appendChild(el);
+  return {
+    show(lines, x, maxX) {
+      el.replaceChildren(...lines.map((text, i) => {
+        const row = document.createElement(i === 0 ? "div" : "strong");
+        row.textContent = text;
+        row.style.display = "block";
+        return row;
+      }));
+      el.style.left = Math.max(0, Math.min(x + 12, maxX - el.offsetWidth - 4)) + "px";
+      el.style.opacity = 1;
+    },
+    hide() { el.style.opacity = 0; },
+  };
+}
+
+// Rolling time-series chart, y fixed to 0..1.
+//
+// getView() -> null (nothing to show) or:
+//   { size, start, hopMs, series: [{ label, data, color, dash?, width? }], playhead }
+// `data` are rings of `size` values; `start` is the index of the oldest one.
+// `playhead` is a position 0..size-1 from the left, or null for "now = right edge".
+function createTimeChart(wrap, getView, { height = 160 } = {}) {
+  let hoverX = null;
+  let stale = true;
+  const { canvas, ctx, size } = fitCanvas(wrap, height, () => { stale = true; });
+  const tooltip = makeTooltip(wrap);
+
+  const plotW = () => size.w - PAD.left - PAD.right;
+  const yFor = (v) => {
+    const bottom = size.h - PAD.bottom;
+    return bottom - (v > 0 ? (v < 1 ? v : 1) : 0) * (bottom - PAD.top);
+  };
+
+  canvas.addEventListener("pointermove", (ev) => { hoverX = ev.clientX - canvas.getBoundingClientRect().left; stale = true; });
+  canvas.addEventListener("pointerleave", () => { hoverX = null; stale = true; tooltip.hide(); });
+
+  function draw() {
+    stale = false;
+    const view = getView();
+    const { w, h } = size;
+    ctx.clearRect(0, 0, w, h);
+
+    ctx.strokeStyle = THEME.grid;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    for (const v of [0, 0.5, 1]) {
+      const y = Math.round(yFor(v)) + 0.5;
+      ctx.moveTo(PAD.left, y);
+      ctx.lineTo(w - PAD.right, y);
+    }
+    ctx.stroke();
+
+    ctx.fillStyle = THEME.muted;
+    ctx.font = FONT;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "right";
+    ctx.fillText("1", PAD.left - 6, yFor(1));
+    ctx.fillText("0", PAD.left - 6, yFor(0));
+
+    if (!view) {
+      ctx.textAlign = "center";
+      ctx.fillText("no signal yet", w / 2, h / 2);
+      tooltip.hide();
+      return;
+    }
+
+    const n = view.size;
+    const xFor = (i) => PAD.left + (i / (n - 1)) * plotW();
+    drawTimeAxis(ctx, size, (n * view.hopMs) / 1000);
+
+    ctx.lineJoin = "round";
+    for (const s of view.series) {
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = s.width || 1.5;
+      ctx.setLineDash(s.dash || []);
+      ctx.beginPath();
+      const data = s.data;
+      for (let i = 0, j = view.start; i < n; i++, j++) {
+        if (j === n) j = 0;
+        if (i === 0) ctx.moveTo(xFor(0), yFor(data[j])); else ctx.lineTo(xFor(i), yFor(data[j]));
+      }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    if (view.playhead != null) vLine(ctx, size, xFor(view.playhead), THEME.playhead, 1.5);
+
+    const i = hoverX == null ? -1 : Math.round(((hoverX - PAD.left) / plotW()) * (n - 1));
+    if (i < 0 || i >= n) { tooltip.hide(); return; }
+    vLine(ctx, size, xFor(i), THEME.muted, 1);
+    const lines = [agoLabel(((n - 1 - i) * view.hopMs) / 1000, 2)];
+    for (const s of view.series) lines.push(s.label + " " + s.data[(view.start + i) % n].toFixed(3));
+    tooltip.show(lines, hoverX, w);
+  }
+
+  return {
+    draw,
+    // true when the chart must repaint even though the data is unchanged (resize / hover)
+    get stale() { return stale; },
+  };
+}
+
+// Spectrum of the current frame: log frequency axis, dB amplitude.
+// getView() -> null or { mag: Float32Array, binHz }.
+// Hovering shows the frequency under the cursor -- handy for picking band edges.
+function createSpectrum(wrap, getView, { height = 160, minHz = 30, maxHz = 16000, minDb = -80 } = {}) {
+  let hoverX = null;
+  let stale = true;
+  const { canvas, ctx, size } = fitCanvas(wrap, height, () => { stale = true; });
+  const tooltip = makeTooltip(wrap);
+  const color = THEME.series[2];
+  const logSpan = Math.log(maxHz / minHz);
+
+  const plotW = () => size.w - PAD.left - PAD.right;
+  const xForHz = (hz) => PAD.left + (Math.log(hz / minHz) / logSpan) * plotW();
+  const hzForX = (x) => minHz * Math.exp(((x - PAD.left) / plotW()) * logSpan);
+  const yForDb = (db) => {
+    const bottom = size.h - PAD.bottom;
+    const v = 1 - Math.max(minDb, Math.min(0, db)) / minDb;
+    return bottom - v * (bottom - PAD.top);
+  };
+
+  canvas.addEventListener("pointermove", (ev) => { hoverX = ev.clientX - canvas.getBoundingClientRect().left; stale = true; });
+  canvas.addEventListener("pointerleave", () => { hoverX = null; stale = true; tooltip.hide(); });
+
+  function draw() {
+    stale = false;
+    const view = getView();
+    const { w, h } = size;
+    const bottom = h - PAD.bottom;
+    ctx.clearRect(0, 0, w, h);
+    ctx.font = FONT;
+    ctx.lineWidth = 1;
+
+    ctx.strokeStyle = THEME.grid;
+    ctx.fillStyle = THEME.muted;
+    ctx.beginPath();
+    ctx.textBaseline = "top";
+    ctx.textAlign = "center";
+    for (const hz of [100, 1000, 10000]) {
+      const x = Math.round(xForHz(hz)) + 0.5;
+      ctx.moveTo(x, PAD.top);
+      ctx.lineTo(x, bottom);
+      ctx.fillText(hzLabel(hz) + " Hz", x, bottom + 5);
+    }
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "right";
+    for (const db of [0, minDb / 2, minDb]) {
+      const y = Math.round(yForDb(db)) + 0.5;
+      ctx.moveTo(PAD.left, y);
+      ctx.lineTo(w - PAD.right, y);
+      ctx.fillText(String(db), PAD.left - 6, y);
+    }
+    ctx.stroke();
+
+    if (!view) { tooltip.hide(); return; }
+    const { mag, binHz } = view;
+
+    // One point per pixel column: the loudest bin that falls into it (low
+    // columns span less than one bin and just repeat their nearest bin).
+    ctx.beginPath();
+    ctx.moveTo(PAD.left, bottom);
+    const right = w - PAD.right;
+    for (let x = PAD.left; x <= right; x++) {
+      const lo = Math.min(mag.length - 1, Math.round(hzForX(x) / binHz));
+      const hi = Math.min(mag.length, Math.max(lo + 1, Math.round(hzForX(x + 1) / binHz)));
+      let peak = 0;
+      for (let k = lo; k < hi; k++) if (mag[k] > peak) peak = mag[k];
+      ctx.lineTo(x, yForDb(dbOf(peak)));
+    }
+    ctx.lineTo(right, bottom);
+    ctx.closePath();
+    ctx.globalAlpha = 0.25;
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    if (hoverX == null || hoverX < PAD.left || hoverX > right) { tooltip.hide(); return; }
+    vLine(ctx, size, hoverX, THEME.muted, 1);
+    const hz = hzForX(hoverX);
+    const k = Math.min(mag.length - 1, Math.round(hz / binHz));
+    tooltip.show([Math.round(hz) + " Hz", mag[k].toFixed(4) + "  (" + dbOf(mag[k]).toFixed(0) + " dB)"], hoverX, w);
+  }
+
+  return { draw, get stale() { return stale; } };
+}
+
+// Spectrogram of the whole window: time left -> right (the same axis as the
+// time charts), log frequency bottom -> top, loudness as color.
+// getView() -> null or { mags, nBins, size, start, hops, binHz, hopMs, playhead }:
+// `mags` is the engine's ring of `size` spectra, `start` the oldest slot,
+// `hops` the frame counter (only slots added since the last draw are repainted).
+const SPECTROGRAM_STOPS = [  // dark surface -> purple -> magenta -> orange -> pale yellow
+  [0, [26, 26, 25]], [0.25, [59, 15, 112]], [0.5, [140, 41, 129]],
+  [0.75, [222, 73, 104]], [0.9, [254, 159, 109]], [1, [252, 253, 191]],
+];
+
+function colormap(steps = 256) {
+  const lut = new Uint8ClampedArray(steps * 3);
+  for (let i = 0; i < steps; i++) {
+    const t = i / (steps - 1);
+    let k = 1;
+    while (SPECTROGRAM_STOPS[k][0] < t) k++;
+    const [t0, c0] = SPECTROGRAM_STOPS[k - 1];
+    const [t1, c1] = SPECTROGRAM_STOPS[k];
+    const f = (t - t0) / (t1 - t0);
+    for (let c = 0; c < 3; c++) lut[i * 3 + c] = c0[c] + (c1[c] - c0[c]) * f;
+  }
+  return lut;
+}
+
+function createSpectrogram(wrap, getView, { height = 160, minHz = 30, maxHz = 16000, minDb = -80, rows = 128 } = {}) {
+  let hoverX = null, hoverY = null;
+  let stale = true;
+  const { canvas, ctx, size } = fitCanvas(wrap, height, () => { stale = true; });
+  const tooltip = makeTooltip(wrap);
+  const lut = colormap();
+  const logSpan = Math.log(maxHz / minHz);
+
+  // One image column per ring slot, `rows` log-spaced frequency rows (row 0 = top).
+  const image = document.createElement("canvas");
+  const imageCtx = image.getContext("2d");
+  let pixels = null, rowBins = null, painted = -1, layout = "";
+
+  const plotW = () => size.w - PAD.left - PAD.right;
+  const plotH = () => size.h - PAD.top - PAD.bottom;
+  const yForHz = (hz) => PAD.top + (1 - Math.log(hz / minHz) / logSpan) * plotH();
+  const hzForY = (y) => minHz * Math.exp((1 - (y - PAD.top) / plotH()) * logSpan);
+
+  function prepare(view) {
+    const key = view.size + "/" + view.nBins + "/" + view.binHz;
+    if (key === layout) return;
+    layout = key;
+    image.width = view.size;
+    image.height = rows;
+    pixels = imageCtx.createImageData(view.size, rows);
+    rowBins = new Int32Array(rows * 2);
+    for (let r = 0; r < rows; r++) {
+      const hiHz = minHz * Math.exp((1 - r / rows) * logSpan);
+      const loHz = minHz * Math.exp((1 - (r + 1) / rows) * logSpan);
+      const lo = Math.min(view.nBins - 1, Math.round(loHz / view.binHz));
+      rowBins[r * 2] = lo;
+      rowBins[r * 2 + 1] = Math.min(view.nBins, Math.max(lo + 1, Math.round(hiHz / view.binHz)));
+    }
+    painted = -1;
+  }
+
+  function paintSlot(view, slot) {
+    const { mags, nBins } = view;
+    const base = slot * nBins;
+    const data = pixels.data;
+    for (let r = 0; r < rows; r++) {
+      let peak = 0;
+      for (let k = rowBins[r * 2], end = rowBins[r * 2 + 1]; k < end; k++) if (mags[base + k] > peak) peak = mags[base + k];
+      const v = 1 - Math.max(minDb, Math.min(0, dbOf(peak))) / minDb;
+      const c = Math.round(v * 255) * 3;
+      const p = (r * view.size + slot) * 4;
+      data[p] = lut[c]; data[p + 1] = lut[c + 1]; data[p + 2] = lut[c + 2]; data[p + 3] = 255;
+    }
+  }
+
+  // Repaints only the slots that changed since the last draw (all of them
+  // after a reset or a layout change). Looping adds no frames: nothing to do.
+  function update(view) {
+    prepare(view);
+    const n = view.size;
+    const fresh = painted < 0 || view.hops < painted ? n : Math.min(n, view.hops - painted);
+    if (fresh === 0) return;
+    for (let k = 1; k <= fresh; k++) paintSlot(view, (view.start - k + n) % n);  // newest = start - 1
+    painted = view.hops;
+    imageCtx.putImageData(pixels, 0, 0);
+  }
+
+  canvas.addEventListener("pointermove", (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    hoverX = ev.clientX - rect.left;
+    hoverY = ev.clientY - rect.top;
+    stale = true;
+  });
+  canvas.addEventListener("pointerleave", () => { hoverX = hoverY = null; stale = true; tooltip.hide(); });
+
+  function draw() {
+    stale = false;
+    const view = getView();
+    const { w, h } = size;
+    const bottom = h - PAD.bottom;
+    ctx.clearRect(0, 0, w, h);
+    ctx.font = FONT;
+    ctx.fillStyle = THEME.muted;
+
+    if (view) {
+      update(view);
+      const n = view.size;
+      const colW = plotW() / n;
+      // Ring order: slots start..n-1 (oldest) on the left, then 0..start-1.
+      ctx.imageSmoothingEnabled = false;
+      const older = n - view.start;
+      ctx.drawImage(image, view.start, 0, older, rows, PAD.left, PAD.top, older * colW, plotH());
+      if (view.start > 0) ctx.drawImage(image, 0, 0, view.start, rows, PAD.left + older * colW, PAD.top, view.start * colW, plotH());
+    }
+
+    ctx.strokeStyle = THEME.grid;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "right";
+    for (const hz of [100, 1000, 10000]) {
+      const y = Math.round(yForHz(hz)) + 0.5;
+      ctx.moveTo(PAD.left - 3, y);
+      ctx.lineTo(PAD.left, y);
+      ctx.fillText(hzLabel(hz), PAD.left - 6, y);
+    }
+    ctx.stroke();
+
+    if (!view) {
+      ctx.textAlign = "center";
+      ctx.fillText("no signal yet", w / 2, h / 2);
+      tooltip.hide();
+      return;
+    }
+
+    const n = view.size;
+    drawTimeAxis(ctx, size, (n * view.hopMs) / 1000);
+
+    const xFor = (i) => PAD.left + (i / (n - 1)) * plotW();
+    if (view.playhead != null) vLine(ctx, size, xFor(view.playhead), THEME.text, 1.5);
+
+    const i = hoverX == null ? -1 : Math.round(((hoverX - PAD.left) / plotW()) * (n - 1));
+    if (i < 0 || i >= n || hoverY < PAD.top || hoverY > bottom) { tooltip.hide(); return; }
+    vLine(ctx, size, xFor(i), THEME.muted, 1);
+    const hz = hzForY(hoverY);
+    const k = Math.min(view.nBins - 1, Math.round(hz / view.binHz));
+    const amp = view.mags[((view.start + i) % n) * view.nBins + k];
+    tooltip.show([agoLabel(((n - 1 - i) * view.hopMs) / 1000, 2),
+      Math.round(hz) + " Hz  " + dbOf(amp).toFixed(0) + " dB"], hoverX, w);
+  }
+
+  return { draw, get stale() { return stale; } };
+}
+
+return { seriesStyle, createTimeChart, createSpectrum, createSpectrogram };
+})();
+
+// ===== engine.js =====
+const __engine = (() => {
+// The engine: a rolling window of analysis frames, the calculation running
+// over it, and everything the calculation produced. No DOM, no audio APIs --
+// frames are pushed in (push()), colors come out (onOutput).
+//
+// All per-frame storage is a ring of `size` slots sharing one index: the
+// spectrum and rms that came in, and the r/g/b/light/plots the calculation
+// made of them. `head` is the slot the next frame goes into, which is also
+// the oldest one, so reading slots head, head+1, ... (mod size) walks the
+// window oldest -> newest.
+//
+// Keeping the *inputs* is what makes live editing work: whenever the code
+// or a slider changes, replay() runs the new calculation over the same last
+// few seconds of audio, so the charts show immediately what it would have
+// done -- and its internal state is warm when it takes over.
+
+const { makeLib } = __lib;
+const { CalcRunner } = __calc;
+const MAX_PLOTS = 8;
+
+class Engine {
+  constructor({ hopMs = 10, windowMs = 8000, fftSize = 2048, sampleRate = 48000 } = {}) {
+    this.hopMs = hopMs;
+    this.fftSize = fftSize;
+    this.nBins = fftSize / 2;
+    this.size = Math.round(windowMs / hopMs);
+    this.sampleRate = sampleRate;
+
+    this.mags = new Float32Array(this.size * this.nBins);
+    this.rms = new Float32Array(this.size);
+    this.red = new Float32Array(this.size);
+    this.green = new Float32Array(this.size);
+    this.blue = new Float32Array(this.size);
+    this.light = new Float32Array(this.size);
+    this.plots = new Map(); // name -> Float32Array(size), filled by the calculation
+
+    this.head = 0;
+    this.hops = 0;        // frames received since start (drives frame.time)
+    this.looping = false; // true: stop recording, cycle through the window instead
+    this.loopPos = 0;     // frames since `head` while looping
+
+    this.def = null;      // compiled calculation (see calc.js)
+    this.values = {};
+    this.runner = null;
+    this.onOutput = null; // (r, g, b) each 0..1, once per hop
+    this.version = 0;     // bumped whenever anything drawable changed
+
+    const engine = this;
+    this.frame = {
+      mag: this.mags.subarray(0, this.nBins),
+      rms: 0,
+      time: 0,
+      band(loHz, hiHz) { return engine.lib.band(this.mag, loHz, hiHz); },
+    };
+    this.setSampleRate(sampleRate);
+  }
+
+  get binHz() { return this.sampleRate / this.fftSize; }
+
+  // The slot holding "now": the newest frame, or the loop position.
+  get current() {
+    const offset = this.looping ? this.loopPos : this.size - 1;
+    return (this.head + offset) % this.size;
+  }
+
+  context() {
+    return {
+      hopMs: this.hopMs,
+      sampleRate: this.sampleRate,
+      fftSize: this.fftSize,
+      nBins: this.nBins,
+      binHz: this.binHz,
+      lib: this.lib,
+    };
+  }
+
+  // Bin frequencies depend on the audio device's rate; old frames are
+  // meaningless at a new rate, so the window is cleared.
+  setSampleRate(sampleRate) {
+    const changed = sampleRate !== this.sampleRate;
+    this.sampleRate = sampleRate;
+    this.lib = makeLib({ hopMs: this.hopMs, binHz: this.binHz, nBins: this.nBins });
+    if (changed) {
+      this.mags.fill(0);
+      this.rms.fill(0);
+      this.replay();
+    }
+  }
+
+  // Switches to a new compiled calculation. Returns null on success, or the
+  // CalcError if it fails on the recorded window -- in which case the
+  // previous calculation keeps running untouched.
+  setCalc(def, values) {
+    const previous = { def: this.def, values: this.values };
+    this.def = def;
+    this.values = values;
+    const error = this.replay();
+    if (error && previous.def) {
+      this.def = previous.def;
+      this.values = previous.values;
+      this.replay();
+    }
+    return error;
+  }
+
+  setValues(values) {
+    this.values = values;
+    return this.replay();
+  }
+
+  // Fresh instance of the calculation, run over the whole window.
+  replay() {
+    this.plots.clear();
+    this.version++;
+    if (!this.def) {
+      this.runner = null;
+      this.red.fill(0); this.green.fill(0); this.blue.fill(0); this.light.fill(0);
+      return null;
+    }
+    const runner = new CalcRunner(this.def, this.context(), this.values);
+    this.runner = runner;
+    const first = this.hops - this.size;
+    for (let k = 0; k < this.size; k++) this.run((this.head + k) % this.size, first + k);
+    return runner.error;
+  }
+
+  // Runs the calculation on one slot and stores what it returned.
+  run(slot, hopIndex) {
+    const frame = this.frame;
+    frame.mag = this.mags.subarray(slot * this.nBins, (slot + 1) * this.nBins);
+    frame.rms = this.rms[slot];
+    frame.time = (hopIndex * this.hopMs) / 1000;
+    const out = this.runner.step(frame);
+    this.red[slot] = out.r;
+    this.green[slot] = out.g;
+    this.blue[slot] = out.b;
+    this.light[slot] = out.light;
+    for (const series of this.plots.values()) series[slot] = 0;
+    const plots = out.plots;
+    if (plots) {
+      for (const name in plots) {
+        let series = this.plots.get(name);
+        if (!series) {
+          if (this.plots.size >= MAX_PLOTS) continue;
+          series = new Float32Array(this.size);
+          this.plots.set(name, series);
+        }
+        const value = +plots[name];
+        series[slot] = value === value ? value : 0; // NaN -> 0
+      }
+    }
+  }
+
+  // One analysis frame from the audio thread. This is the clock of the
+  // whole app: calculation and light output both advance from here.
+  push(mag, rms) {
+    if (this.looping) {
+      this.loopPos = (this.loopPos + 1) % this.size;
+    } else {
+      const slot = this.head;
+      this.mags.set(mag, slot * this.nBins);
+      this.rms[slot] = rms;
+      this.head = (slot + 1) % this.size;
+      if (this.runner) this.run(slot, this.hops);
+      this.hops++;
+    }
+    this.version++;
+    if (this.onOutput) {
+      const now = this.current;
+      this.onOutput(this.red[now], this.green[now], this.blue[now]);
+    }
+  }
+
+  // Loop the recorded window instead of taking in new audio -- the same few
+  // seconds over and over, for comparing settings against identical input.
+  setLooping(looping) {
+    if (looping === this.looping) return;
+    this.looping = looping;
+    this.loopPos = 0;
+    this.version++;
+  }
+
+  get error() { return this.runner ? this.runner.error : null; }
+}
+
+return { MAX_PLOTS, Engine };
+})();
+
+// ===== gateway.js =====
+const __gateway = (() => {
+// The USB link to the ESP32-C3 gateway (firmware/c3_artnet_gateway).
+//
+// Browser -> C3: binary packets, each COBS-encoded and terminated by 0x00.
+//   decoded packet = cmd(1) + body + xor-checksum(1) over cmd+body
+//   0x01 DMX   ip[4] universe(u16 LE) data[n]   -> C3 sends ArtDmx to ip
+//   0x02 POLL                                    -> C3 broadcasts ArtPoll
+//   0x03 WIFI  mode(0 = AP, 1 = STA) channel ssid\0 pass\0 -> stored, C3 restarts
+//   0x04 HELLO                                   -> C3 answers with {"t":"hello"}
+//   0x05..0x09 files in the C3's flash (see files.js)
+// C3 -> browser: one JSON object per line ({"t": "hello" | "node" | "stats" | "gw" | "log", ...}).
+//
+// Writes never queue up: while one write is in flight, only the newest
+// frame is kept and sent next. Old light is worthless.
+
+const CMD = { DMX: 1, POLL: 2, WIFI: 3, HELLO: 4, FREAD: 5, FWBEGIN: 6, FWDATA: 7, FWEND: 8, FINFO: 9 };
+const ESPRESSIF_VID = 0x303a; // native USB of C3/S2/S3 (USB-Serial-JTAG / TinyUSB)
+
+function cobsEncode(src) {
+  const out = new Uint8Array(src.length + Math.ceil(src.length / 254) + 2);
+  let codeAt = 0, o = 1, code = 1;
+  for (let i = 0; i < src.length; i++) {
+    if (src[i] === 0) {
+      out[codeAt] = code; codeAt = o++; code = 1;
+    } else {
+      out[o++] = src[i];
+      if (++code === 0xff) { out[codeAt] = code; codeAt = o++; code = 1; }
+    }
+  }
+  out[codeAt] = code;
+  out[o++] = 0; // frame delimiter
+  return out.subarray(0, o);
+}
+
+// cmd + body (+ checksum) -> one wire frame
+function packet(cmd, body = new Uint8Array(0)) {
+  const raw = new Uint8Array(body.length + 2);
+  raw[0] = cmd;
+  raw.set(body, 1);
+  let x = 0;
+  for (let i = 0; i < raw.length - 1; i++) x ^= raw[i];
+  raw[raw.length - 1] = x;
+  return cobsEncode(raw);
+}
+
+function dmxPacket(ip, universe, data) {
+  const body = new Uint8Array(6 + data.length);
+  body.set(ip, 0);
+  body[4] = universe & 0xff;
+  body[5] = (universe >> 8) & 0xff;
+  body.set(data, 6);
+  return packet(CMD.DMX, body);
+}
+
+function wifiPacket({ mode, channel, ssid, pass }) {
+  const enc = new TextEncoder();
+  const s = enc.encode(ssid), p = enc.encode(pass);
+  const body = new Uint8Array(2 + s.length + 1 + p.length + 1);
+  body[0] = mode === "sta" ? 1 : 0;
+  body[1] = channel;
+  body.set(s, 2);
+  body.set(p, 3 + s.length);
+  return packet(CMD.WIFI, body);
+}
+
+class Gateway {
+  constructor({ onMessage, onState }) {
+    this.onMessage = onMessage || (() => {});
+    this.onState = onState || (() => {});
+    this.port = null;
+    this.writer = null;
+    this.reader = null;
+    this.busy = false;
+    this.pending = null;
+    this.hold = false;
+    this.listeners = new Set(); // extra message handlers (file transfers) // true while the firmware is being flashed: no (auto-)connect
+    this.stats = { frames: 0, dropped: 0, bytes: 0 };
+  }
+
+  static get supported() { return typeof navigator !== "undefined" && "serial" in navigator; }
+  get connected() { return this.writer !== null; }
+
+  // A port this page was already allowed to use (no picker), else null.
+  async knownPort() {
+    const ports = await navigator.serial.getPorts();
+    return ports.find((p) => p.getInfo().usbVendorId === ESPRESSIF_VID) || ports[0] || null;
+  }
+
+  async connect({ pick = true, port = null } = {}) {
+    if (!Gateway.supported) throw new Error("Web Serial fehlt: Chrome oder Edge (Desktop) nötig");
+    if (this.port || this.hold) return;
+    if (!port && !pick) port = await this.knownPort();
+    if (!port) port = await navigator.serial.requestPort({ filters: [{ usbVendorId: ESPRESSIF_VID }] });
+    await port.open({ baudRate: 921600, bufferSize: 4096 }); // baud is ignored by native USB
+    // USB-Serial-JTAG: RTS without DTR resets the chip, DTR without RTS (at a
+    // reset) enters the bootloader. DTR on + RTS off is the harmless state.
+    try { await port.setSignals({ dataTerminalReady: true, requestToSend: false }); } catch { /* not supported */ }
+    this.port = port;
+    this.writer = port.writable.getWriter();
+    this.busy = false;
+    this.pending = null;
+    port.addEventListener("disconnect", () => this.close("USB getrennt"));
+    this.readLoop(port);
+    this.onState(true, null);
+    this.send(packet(CMD.HELLO), true);
+  }
+
+  async readLoop(port) {
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (port.readable && this.port === port) {
+        this.reader = port.readable.getReader();
+        try {
+          for (;;) {
+            const { value, done } = await this.reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let nl;
+            while ((nl = buffer.indexOf("\n")) >= 0) {
+              const line = buffer.slice(0, nl).trim();
+              buffer = buffer.slice(nl + 1);
+              if (!line) continue;
+              let msg;
+              try { msg = JSON.parse(line); } catch { msg = { t: "log", msg: line }; } // boot messages etc.
+              this.onMessage(msg);
+              for (const fn of this.listeners) fn(msg);
+            }
+            if (buffer.length > 4096) buffer = "";
+          }
+        } finally {
+          this.reader.releaseLock();
+          this.reader = null;
+        }
+      }
+    } catch (err) {
+      if (this.port === port) this.close(err.message);
+    }
+  }
+
+  // bytes = one or more wire frames. force = never dropped (control commands).
+  send(bytes, force = false) {
+    if (!this.writer) return false;
+    if (this.busy) {
+      if (force) this.pending = this.pending ? concat(this.pending, bytes) : bytes;
+      else { if (this.pending) this.stats.dropped++; this.pending = bytes; }
+      return true;
+    }
+    this.busy = true;
+    this.stats.frames++;
+    this.stats.bytes += bytes.length;
+    this.writer.write(bytes).then(() => {
+      this.busy = false;
+      const next = this.pending;
+      this.pending = null;
+      if (next) this.send(next);
+    }, (err) => { this.busy = false; this.close(err.message); });
+    return true;
+  }
+
+  async close(reason = null) {
+    const port = this.port;
+    if (!port) return;
+    this.port = null;
+    const writer = this.writer;
+    this.writer = null;
+    try { if (this.reader) await this.reader.cancel(); } catch { /* gone */ }
+    try { if (writer) { writer.releaseLock(); } } catch { /* pending write */ }
+    try { await port.close(); } catch { /* unplugged */ }
+    this.onState(false, reason);
+  }
+}
+
+function concat(a, b) {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+return { CMD, cobsEncode, packet, dmxPacket, wifiPacket, Gateway };
+})();
+
+// ===== store.js =====
+const __store = (() => {
+// localStorage that never throws (private windows, blocked storage).
+const store = {
+  get(key, fallback) {
+    try {
+      const raw = localStorage.getItem("c3-sender." + key);
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch {
+      return fallback;
+    }
+  },
+  set(key, value) {
+    try { localStorage.setItem("c3-sender." + key, JSON.stringify(value)); } catch { /* not persisted, fine */ }
+  },
+  remove(key) {
+    try { localStorage.removeItem("c3-sender." + key); } catch { /* fine */ }
+  },
+};
+
+return { store };
+})();
+
+// ===== devices.js =====
+const __devices = (() => {
+// Output devices = Art-Net targets behind the C3 gateway.
+//
+// Target per device:
+//   all       every node the C3 found by ArtPoll, one unicast each (default).
+//             Each node only takes its own universe, so devices with different
+//             channel maps share the signal by using different universes.
+//   ip        one fixed node (for dedicated control later: own signal per device)
+//   broadcast real Wi-Fi broadcast: no ACK/retry, lowest rate, DTIM delay -> fallback only
+//
+// Each device further: universe, base channel, layout (consecutive DMX
+// channels: r, g, b, strobe or a constant), repeat (layout repeated n times,
+// e.g. 25 WS2812 pixels "r,g,b" x 25) and color order. All devices get the
+// same color (synchronous mode). The rendering mirrors live-light's
+// livelight/outputs/artnet.py, it just runs here instead of in Python.
+//
+// Sending rule (as in live-light): a new color goes out at once, an
+// unchanged one is repeated every KEEPALIVE_MS so a lost UDP packet is
+// replaced quickly.
+
+const { dmxPacket } = __gateway;
+const { store } = __store;
+const KEEPALIVE_MS = 40; // 25/s
+const ROLES = ["r", "g", "b", "strobe"];
+const CONSTANTS = { mode: 255, on: 255, off: 0 };
+const ORDERS = ["rgb", "rbg", "grb", "gbr", "brg", "bgr"];
+const TARGETS = { all: "Alle Knoten", ip: "Feste IP", broadcast: "Broadcast" };
+const ALL_IP = Uint8Array.of(0, 0, 0, 0);          // C3: every node found by ArtPoll
+const BROADCAST_IP = Uint8Array.of(255, 255, 255, 255); // C3: subnet broadcast
+
+const DEFAULT_DEVICES = [
+  { name: "Strobe (DMX-Knoten)", target: "all", ip: "", universe: 0, base: 19, layout: "mode,strobe,r,g,b", repeat: 1, order: "rgb", enabled: true },
+  { name: "WS2812-Leiste", target: "all", ip: "", universe: 1, base: 1, layout: "r,g,b", repeat: 25, order: "rgb", enabled: false },
+];
+
+function parseLayout(text) {
+  const out = [];
+  for (const raw of String(text).split(",")) {
+    const e = raw.trim().toLowerCase();
+    if (ROLES.includes(e)) out.push(e);
+    else if (e in CONSTANTS) out.push(CONSTANTS[e]);
+    else if (/^\d+$/.test(e) && +e <= 255) out.push(+e);
+    else throw new Error(`Layout: "${raw.trim()}" ist weder r, g, b, strobe, mode, on, off noch 0..255`);
+  }
+  if (!out.length) throw new Error("Layout ist leer");
+  return out;
+}
+
+function parseIp(text) {
+  const m = /^\s*(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\s*$/.exec(text || "");
+  if (!m) return null;
+  const ip = m.slice(1).map(Number);
+  return ip.every((b) => b <= 255) ? Uint8Array.from(ip) : null;
+}
+
+// Compiled form of one device: everything needed per frame, or an error.
+function compile(dev) {
+  const target = dev.target in TARGETS ? dev.target : "all";
+  const ip = target === "all" ? ALL_IP : target === "broadcast" ? BROADCAST_IP : parseIp(dev.ip);
+  if (!ip) return { error: "IP fehlt (Knoten suchen oder eintragen)" };
+  let layout;
+  try { layout = parseLayout(dev.layout); } catch (err) { return { error: err.message }; }
+  const repeat = Math.max(1, Math.min(512, dev.repeat | 0));
+  const base = Math.max(1, Math.min(512, dev.base | 0));
+  const used = base - 1 + layout.length * repeat;
+  if (used > 512) return { error: `Kanal ${base} + ${layout.length}×${repeat} läuft über 512` };
+  const length = Math.max(2, used + (used % 2)); // Art-Net wants an even length
+  const slots = [];
+  for (let k = 0; k < repeat; k++) layout.forEach((role, i) => slots.push([base - 1 + k * layout.length + i, role]));
+  const order = ORDERS.includes(dev.order) ? dev.order : "rgb";
+  const where = target === "all" ? "alle Knoten" : target === "broadcast" ? "Broadcast" : dev.ip;
+  return { ip, universe: dev.universe | 0, data: new Uint8Array(length), slots, order, target,
+           broadcast: target === "broadcast" || ip[3] === 255, where, channels: `CH${base}–${used}` };
+}
+
+// One frame {r, g, b, strobe} (0..255) into the device's DMX data.
+function render(c, frame) {
+  const src = { r: frame[c.order[0]], g: frame[c.order[1]], b: frame[c.order[2]], strobe: frame.strobe };
+  for (const [index, role] of c.slots) c.data[index] = typeof role === "number" ? role : src[role];
+  return c.data;
+}
+
+class Devices {
+  constructor(listEl, gateway) {
+    this.listEl = listEl;
+    this.gateway = gateway;
+    this.devices = store.get("devices", DEFAULT_DEVICES).map((d) => ({ target: parseIp(d.ip) ? "ip" : "all", ...d }));
+    this.compiled = [];
+    this.nodes = new Map(); // ip -> { name, uni, seen }
+    this.live = new Map();  // ip -> stats text from the node
+    this.lastKey = "";
+    this.lastAt = 0;
+    this.sent = 0;
+    this.recompile();
+  }
+
+  save() { store.set("devices", this.devices); }
+
+  recompile() {
+    this.compiled = this.devices.map((d) => (d.enabled ? compile(d) : null));
+    this.lastKey = ""; // force the next frame out
+  }
+
+  // Called once per hop with 0..255 values. Returns true if something was sent.
+  push(r, g, b, strobe = 0, force = false) {
+    if (!this.gateway.connected) return false;
+    const now = performance.now();
+    const key = r + "," + g + "," + b + "," + strobe;
+    if (!force && key === this.lastKey && now - this.lastAt < KEEPALIVE_MS) return false;
+    const frames = [];
+    const frame = { r, g, b, strobe };
+    for (const c of this.compiled) if (c && !c.error) frames.push(dmxPacket(c.ip, c.universe, render(c, frame)));
+    if (!frames.length) return false;
+    let total = 0;
+    for (const f of frames) total += f.length;
+    const bytes = new Uint8Array(total);
+    let o = 0;
+    for (const f of frames) { bytes.set(f, o); o += f.length; }
+    this.gateway.send(bytes, force);
+    this.lastKey = key;
+    this.lastAt = now;
+    this.sent++;
+    return true;
+  }
+
+  addNode(msg) {
+    const known = this.nodes.get(msg.ip);
+    if (known && known.name === (msg.name || "") && known.uni === (msg.uni ?? 0)) return; // re-poll: nothing new
+    this.nodes.set(msg.ip, { name: msg.name || "", uni: msg.uni ?? 0 });
+    // A fixed-IP device without an IP takes the first node it has none of yet.
+    const taken = new Set(this.devices.map((d) => d.ip));
+    for (const d of this.devices) {
+      if (d.target === "ip" && !parseIp(d.ip) && !taken.has(msg.ip)) { d.ip = msg.ip; taken.add(msg.ip); this.save(); this.recompile(); break; }
+    }
+    this.render();
+  }
+
+  removeNode(ip) {
+    this.nodes.delete(ip);
+    this.live.delete(ip);
+    this.render();
+  }
+
+  setLive(ip, text) {
+    this.live.set(ip, text);
+    for (const el of document.querySelectorAll("[data-ip]")) {
+      if (el.dataset.ip === ip) el.textContent = formatStats(text);
+    }
+  }
+
+  renderNodes() {
+    const box = document.getElementById("nodes");
+    if (!box) return;
+    if (!this.nodes.size) { box.textContent = "Noch keine Knoten gefunden (ArtPoll alle 5 s)."; return; }
+    box.replaceChildren(...[...this.nodes].map(([ip, n]) => {
+      const row = document.createElement("div");
+      row.className = "node";
+      const name = document.createElement("strong");
+      name.textContent = `${n.name || "Knoten"} @ ${ip}, Universe ${n.uni}`;
+      const live = document.createElement("span");
+      live.className = "live";
+      live.dataset.ip = ip;
+      live.textContent = this.live.has(ip) ? formatStats(this.live.get(ip)) : "";
+      row.append(name, " ", live);
+      return row;
+    }));
+  }
+
+  render() {
+    const datalist = document.getElementById("node-list");
+    datalist.replaceChildren(...[...this.nodes].map(([ip, n]) => new Option(`${n.name} (Universe ${n.uni})`, ip)));
+    this.renderNodes();
+    this.listEl.replaceChildren(...this.devices.map((d, i) => this.renderDevice(d, i)));
+  }
+
+  renderDevice(dev, index) {
+    const row = document.createElement("div");
+    row.className = "device";
+    const controls = document.createElement("div");
+    controls.className = "device-controls";
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "toggle" + (dev.enabled ? " active" : "");
+    toggle.textContent = (dev.enabled ? "Sende an " : "Senden an ") + dev.name;
+    toggle.addEventListener("click", () => { dev.enabled = !dev.enabled; this.changed(); });
+    controls.appendChild(toggle);
+
+    const field = (label, key, type, attrs = {}) => {
+      const l = document.createElement("label");
+      l.className = "field";
+      l.textContent = label;
+      const input = document.createElement(type === "select" ? "select" : "input");
+      if (type === "select") for (const o of attrs.options) input.add(Array.isArray(o) ? new Option(o[1], o[0]) : new Option(o.toUpperCase(), o));
+      else input.type = type;
+      for (const [k, v] of Object.entries(attrs)) if (k !== "options") input.setAttribute(k, v);
+      input.value = dev[key];
+      input.addEventListener("change", () => {
+        dev[key] = type === "number" ? parseInt(input.value, 10) || 0 : input.value.trim();
+        this.changed();
+      });
+      l.appendChild(input);
+      controls.appendChild(l);
+    };
+    field("Name", "name", "text", { size: 14 });
+    field("Ziel", "target", "select", { options: Object.entries(TARGETS),
+      title: "Alle Knoten = Unicast an jeden gefundenen Knoten (empfohlen). Feste IP = nur dieser Knoten. Broadcast = ohne ACK/Retry, nur als Notlösung." });
+    if (dev.target === "ip") field("IP", "ip", "text", { list: "node-list", size: 13, placeholder: "192.168.4.x" });
+    field("Universe", "universe", "number", { min: 0, max: 32767 });
+    field("Start-CH", "base", "number", { min: 1, max: 512 });
+    field("Layout", "layout", "text", { size: 16, title: "aufeinanderfolgende Kanäle: r, g, b, strobe, mode/on (=255), off (=0), 0..255" });
+    field("× Wiederh.", "repeat", "number", { min: 1, max: 512, title: "Layout n-mal hintereinander, z. B. r,g,b × 25 Pixel" });
+    field("Farbreihenf.", "order", "select", { options: ORDERS });
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn";
+    remove.textContent = "Entfernen";
+    remove.addEventListener("click", () => { this.devices.splice(index, 1); this.changed(); });
+    controls.appendChild(remove);
+
+    const status = document.createElement("span");
+    const c = dev.enabled ? compile(dev) : null;
+    status.className = "status" + (c && c.error ? " error" : "");
+    status.textContent = !c ? "aus" : c.error ? c.error
+      : `${c.where}, Universe ${dev.universe}, ${c.channels}` + (c.broadcast ? " (Broadcast: ohne ACK/Retry, kann ruckeln)" : "");
+    controls.appendChild(status);
+
+    row.append(controls);
+    if (dev.target === "ip") {                     // "all": the node list shows the stats
+      const live = document.createElement("div");
+      live.className = "live";
+      live.dataset.ip = dev.ip;
+      live.textContent = this.live.has(dev.ip) ? formatStats(this.live.get(dev.ip)) : "";
+      row.append(live);
+    }
+    return row;
+  }
+
+  add() {
+    this.devices.push({ name: "Gerät " + (this.devices.length + 1), target: "all", ip: "", universe: 0, base: 1, layout: "r,g,b", repeat: 1, order: "rgb", enabled: true });
+    this.changed();
+  }
+
+  changed() { this.save(); this.recompile(); this.render(); }
+}
+
+// "rx=98,lost=0,ooo=0,gap=23110,lat=812,loop=950,dmx=99,rssi=-51" -> readable
+function formatStats(text) {
+  try {
+    const s = Object.fromEntries(text.trim().split(",").map((p) => p.split("=")));
+    if (!("rx" in s)) throw 0;
+    return `Knoten: ${s.rx}/s empfangen, ${s.lost} verloren, ${s.ooo} verspätet, längste Lücke ${Math.round(s.gap / 1000)} ms, DMX ${s.dmx}/s, RSSI ${s.rssi} dBm`;
+  } catch {
+    return "Knoten: " + String(text).slice(0, 120);
+  }
+}
+
+return { parseLayout, parseIp, compile, render, Devices, formatStats };
+})();
+
+// ===== files.js =====
+const __files = (() => {
+// Files in the C3's flash (LittleFS), over the same USB link.
+// Used to keep the web app itself on the C3 ("app.html"): the loader page
+// (dist/c3_loader.html) reads it back and starts it.
+
+const { CMD, packet } = __gateway;
+const CHUNK = 512;          // bytes per FWDATA packet (C3 receive buffer: 700 encoded)
+const TIMEOUT_MS = 3000;
+
+const nameBytes = (name) => new TextEncoder().encode(name + "\0");
+
+// Waits for the first message that `match` accepts (or a "ferr").
+function waitFor(gateway, match, timeoutMs = TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    const done = (fn, v) => { clearTimeout(timer); gateway.listeners.delete(on); fn(v); };
+    const on = (msg) => {
+      if (msg.t === "ferr") done(reject, new Error("C3: " + msg.msg));
+      else if (match(msg)) done(resolve, msg);
+    };
+    const timer = setTimeout(() => done(reject, new Error("C3 antwortet nicht (Firmware ab v3 nötig)")), timeoutMs);
+    gateway.listeners.add(on);
+  });
+}
+
+async function fileInfo(gateway, name) {
+  const reply = waitFor(gateway, (m) => m.t === "finfo" && m.name === name);
+  gateway.send(packet(CMD.FINFO, nameBytes(name)), true);
+  return (await reply).size; // -1 = missing
+}
+
+// bytes: Uint8Array. progress(0..1). One chunk in flight, each acknowledged.
+async function uploadFile(gateway, name, bytes, progress = () => {}) {
+  const head = new Uint8Array(4 + nameBytes(name).length);
+  new DataView(head.buffer).setUint32(0, bytes.length, true);
+  head.set(nameBytes(name), 4);
+  let ack = waitFor(gateway, (m) => m.t === "fack");
+  gateway.send(packet(CMD.FWBEGIN, head), true);
+  let off = (await ack).off;
+  while (off < bytes.length) {
+    const part = bytes.subarray(off, off + CHUNK);
+    const body = new Uint8Array(4 + part.length);
+    new DataView(body.buffer).setUint32(0, off, true);
+    body.set(part, 4);
+    ack = waitFor(gateway, (m) => m.t === "fack");
+    gateway.send(packet(CMD.FWDATA, body), true);
+    off = (await ack).off; // the C3 says where it is (also after a lost chunk)
+    progress(off / bytes.length);
+  }
+  const fin = waitFor(gateway, (m) => m.t === "fdone");
+  gateway.send(packet(CMD.FWEND), true);
+  return (await fin).size;
+}
+
+return { fileInfo, uploadFile };
+})();
+
+// ===== flash.js =====
+const __flash = (() => {
+// Firmware update from the browser (esptool-js over Web Serial).
+//
+// Only in the hosted version (https / localhost): the firmware files come from
+// firmware/manifest.json next to the page. Writes bootloader, partition table,
+// boot_app0 and app at their own addresses -- never one merged image, which
+// would erase the NVS in between (Wi-Fi settings).
+//
+// The C3's USB-Serial-JTAG is put into download mode by esptool-js itself
+// (UsbJtagSerialReset), no BOOT button needed.
+
+const ESPRESSIF_VID = 0x303a;
+
+const flashAvailable = () => location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1";
+
+async function latestFirmware() {
+  if (!flashAvailable()) return null;
+  try {
+    const resp = await fetch(new URL("firmware/manifest.json", document.baseURI), { cache: "no-cache" });
+    return resp.ok ? await resp.json() : null;
+  } catch {
+    return null; // offline and not cached
+  }
+}
+
+// Version a gateway reports: "ver" (v2+) or the number in "c3-artnet-gw N".
+function reportedVersion(hello) {
+  if (Number.isFinite(hello.ver)) return hello.ver;
+  const m = /c3-artnet-gw (\d+)/.exec(hello.fw || "");
+  return m ? +m[1] : 0;
+}
+
+// gateway: the app's Gateway (is closed and held while flashing).
+// log(text), progress(0..1)
+async function flashFirmware({ gateway, manifest, log, progress }) {
+  const base = new URL("firmware/", document.baseURI);
+  log(`Lade Firmware v${manifest.version} (${manifest.files.length} Dateien)…`);
+  const fileArray = await Promise.all(manifest.files.map(async (f) => {
+    const resp = await fetch(new URL(f.file, base), { cache: "no-cache" });
+    if (!resp.ok) throw new Error(`${f.file}: HTTP ${resp.status}`);
+    return { address: f.address, data: new Uint8Array(await resp.arrayBuffer()) };
+  }));
+  const { ESPLoader, Transport } = await import(new URL("vendor/esptool.js", document.baseURI).href);
+
+  let port = gateway.port;
+  gateway.hold = true; // no auto-connect while the chip re-enumerates in download mode
+  try {
+    if (port) await gateway.close("Firmware-Update");
+    else port = await navigator.serial.requestPort({ filters: [{ usbVendorId: ESPRESSIF_VID }] });
+
+    const terminal = {
+      clean() {},
+      writeLine: (s) => log(s),
+      write: (s) => { if (s.trim()) log(s.trim()); },
+    };
+    const transport = new Transport(port, false);
+    const loader = new ESPLoader({ transport, baudrate: 115200, terminal });
+    const chip = await loader.main();
+    log("Chip: " + chip);
+    if (!/ESP32-C3/i.test(chip)) throw new Error(`falscher Chip (${chip}), erwartet ESP32-C3`);
+    const total = fileArray.reduce((n, f) => n + f.data.length, 0);
+    const done = new Array(fileArray.length).fill(0);
+    await loader.writeFlash({
+      fileArray,
+      flashMode: "keep", flashFreq: "keep", flashSize: "keep",
+      eraseAll: false, compress: true,
+      reportProgress: (i, written) => { done[i] = written; progress(done.reduce((a, b) => a + b, 0) / total); },
+    });
+    log("Geschrieben, starte neu…");
+    await loader.after("hard_reset");
+    await transport.disconnect();
+  } finally {
+    gateway.hold = false;
+  }
+  // The C3 re-enumerates after the reset: reconnect (the "connect" event does
+  // it too; this covers browsers/OSes where the port object stays the same).
+  setTimeout(() => { if (!gateway.connected) gateway.connect({ port }).catch(() => {}); }, 2500);
+}
+
+return { flashAvailable, latestFirmware, reportedVersion, flashFirmware };
+})();
+
+// ===== main.js =====
+const __main = (() => {
+// c3-sender: live-light without the Python server.
+//
+//   AudioFeed --(mag, rms per hop)--> Engine --(r, g, b per hop)--> Devices --> Gateway (Web Serial)
+//                                       |                                          |
+//                    calc editor ------>+                                 ESP32-C3 -> Art-Net
+//                                       |
+//                    charts <-----------+
+//
+// Engine, calc, lib, audio analysis and charts are live-light's modules,
+// unchanged. Calculations are stored in the browser (localStorage) instead
+// of calcs/*.js on disk; the built-in ones come from generated.js.
+
+const { AudioFeed, INPUTS, listInputDevices } = __audio;
+const { compileCalc, resolveValues } = __calc;
+const { createSpectrogram, createSpectrum, createTimeChart, seriesStyle } = __chart;
+const { Engine } = __engine;
+const { Devices } = __devices;
+const { Gateway, packet, wifiPacket, CMD } = __gateway;
+const { fileInfo, uploadFile } = __files;
+const { flashAvailable, flashFirmware, latestFirmware, reportedVersion } = __flash;
+const { BUILTIN_CALCS } = __generated;
+const { store } = __store;
+const HOP_MS = 10;
+const WINDOW_MS = 8000;
+const FFT_SIZE = 2048;
+const COMPILE_DELAY_MS = 300;  // after the last keystroke
+const SAVE_DELAY_MS = 800;     // after the last successful compile
+const TEST_PERIOD_MS = 1000;
+
+const $ = (id) => document.getElementById(id);
+
+const engine = new Engine({ hopMs: HOP_MS, windowMs: WINDOW_MS, fftSize: FFT_SIZE });
+const light = { r: 0, g: 0, b: 0 }; // what is going out right now
+let testTimer = null;
+
+const gateway = new Gateway({ onMessage: onGatewayMessage, onState: onGatewayState });
+const devices = new Devices($("devices"), gateway);
+
+engine.onOutput = (r, g, b) => {
+  light.r = r; light.g = g; light.b = b;
+  if (testTimer === null) devices.push(Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), 0);
+};
+
+const setStatus = (el, text, isError = false) => {
+  el.textContent = text || "";
+  el.classList.toggle("error", isError);
+};
+
+
+// ---------------------------------------------------------------------------
+// Audio input
+// ---------------------------------------------------------------------------
+
+const feed = new AudioFeed({
+  hopMs: HOP_MS,
+  fftSize: FFT_SIZE,
+  onFrame: (mag, rms) => engine.push(mag, rms),
+  onStop: (reason) => {
+    $("start-btn").textContent = "Start";
+    $("start-btn").classList.remove("active");
+    $("loop-btn").disabled = !engine.hops;
+    setLooping(false);
+    setStatus($("input-status"), reason || "stopped", Boolean(reason));
+    devices.push(0, 0, 0, 0, true);
+  },
+});
+
+const inputSelect = $("input-select");
+for (const input of INPUTS) inputSelect.add(new Option(input.label, input.id));
+inputSelect.value = store.get("input", "tab");
+if (!inputSelect.value) inputSelect.value = "tab";
+
+async function updateInputFields() {
+  const id = inputSelect.value;
+  store.set("input", id);
+  $("input-hint").textContent = INPUTS.find((i) => i.id === id).hint;
+  $("device-field").hidden = id !== "device";
+  $("file-field").hidden = id !== "file";
+  if (id === "device") await fillDevices();
+}
+
+async function fillDevices() {
+  const select = $("device-select");
+  const keep = select.value || store.get("device", "");
+  const devices = await listInputDevices().catch(() => []);
+  select.replaceChildren(new Option("Default input", ""));
+  devices.forEach((d, i) => d.deviceId && d.deviceId !== "default" && select.add(new Option(d.label || "Input " + (i + 1), d.deviceId)));
+  select.value = keep;
+  if (select.value !== keep) select.value = "";
+}
+
+inputSelect.addEventListener("change", updateInputFields);
+$("device-select").addEventListener("change", () => store.set("device", $("device-select").value));
+
+$("start-btn").addEventListener("click", async () => {
+  if (feed.running) { feed.stop(); return; }
+  setStatus($("input-status"), "starting…");
+  try {
+    await feed.start(inputSelect.value, { deviceId: $("device-select").value, file: $("file-input").files[0] });
+  } catch (err) {
+    setStatus($("input-status"), err.message || String(err), true);
+    return;
+  }
+  if (!feed.running) return;
+  engine.setSampleRate(feed.sampleRate);
+  $("start-btn").textContent = "Stop";
+  $("start-btn").classList.add("active");
+  $("loop-btn").disabled = false;
+  setStatus($("input-status"), `running · ${feed.sampleRate} Hz`);
+  if (inputSelect.value === "device") fillDevices(); // labels become available after permission
+});
+
+function setLooping(looping) {
+  engine.setLooping(looping);
+  $("loop-btn").classList.toggle("active", looping);
+  $("loop-btn").textContent = looping ? "Zurück zu live" : "Letzte 8 s loopen";
+}
+$("loop-btn").addEventListener("click", () => setLooping(!engine.looping));
+
+// ---------------------------------------------------------------------------
+// Charts + light swatch
+// ---------------------------------------------------------------------------
+
+const playhead = () => (engine.looping ? engine.loopPos : null);
+const hasData = () => engine.hops > 0;
+
+const spectrumView = createSpectrum($("spectrum"), () =>
+  hasData() ? { mag: engine.mags.subarray(engine.current * engine.nBins, (engine.current + 1) * engine.nBins), binHz: engine.binHz } : null);
+const spectrogramView = createSpectrogram($("spectrogram"), () =>
+  hasData() ? { mags: engine.mags, nBins: engine.nBins, size: engine.size, start: engine.head, hops: engine.hops,
+                binHz: engine.binHz, hopMs: HOP_MS, playhead: playhead() } : null);
+
+// Panel 1 shows one of the two views; the choice is remembered.
+const SPECTRUM_MODES = { spectrum: spectrumView, spectrogram: spectrogramView };
+let spectrum = spectrumView;
+function setSpectrumMode(mode) {
+  if (!(mode in SPECTRUM_MODES)) mode = "spectrum";
+  $("spectrum-mode").value = mode;
+  for (const name in SPECTRUM_MODES) {
+    $(name).hidden = name !== mode;
+    $("caption-" + name).hidden = name !== mode;
+  }
+  spectrum = SPECTRUM_MODES[mode];
+  spectrum.draw();
+  store.set("spectrumMode", mode);
+}
+$("spectrum-mode").addEventListener("change", () => setSpectrumMode($("spectrum-mode").value));
+setSpectrumMode(store.get("spectrumMode", "spectrum"));
+
+let plotNames = "";
+const signals = createTimeChart($("signals-chart"), () => {
+  if (!hasData() || !engine.plots.size) return null;
+  let i = 0;
+  const series = [];
+  for (const [label, data] of engine.plots) series.push({ label, data, ...seriesStyle(i++) });
+  return { size: engine.size, start: engine.head, hopMs: HOP_MS, series, playhead: playhead() };
+});
+
+const lightChart = createTimeChart($("light-chart"), () => hasData() && engine.runner
+  ? { size: engine.size, start: engine.head, hopMs: HOP_MS, playhead: playhead(),
+      series: [{ label: "light", data: engine.light, color: "#e8e6dc", width: 2 }] }
+  : null, { height: 120 });
+
+function updateLegend() {
+  const names = [...engine.plots.keys()].join("\n");
+  if (names === plotNames) return;
+  plotNames = names;
+  $("signals-legend").replaceChildren(...[...engine.plots.keys()].map((name, i) => {
+    const { color, dash } = seriesStyle(i);
+    const item = document.createElement("span");
+    item.className = "legend-item";
+    const line = document.createElement("span");
+    line.className = "swatch-line" + (dash.length ? " dashed" : "");
+    line.style.borderColor = color;
+    item.append(line, name);
+    return item;
+  }));
+}
+
+const swatch = $("swatch");
+const lightValue = $("light-value");
+let drawnVersion = -1;
+let lastSwatch = "";
+
+function frame() {
+  if (engine.version !== drawnVersion) {
+    drawnVersion = engine.version;
+    updateLegend();
+    spectrum.draw();
+    signals.draw();
+    lightChart.draw();
+  } else {
+    if (spectrum.stale) spectrum.draw();
+    if (signals.stale) signals.draw();
+    if (lightChart.stale) lightChart.draw();
+  }
+  const css = `rgb(${Math.round(light.r * 255)},${Math.round(light.g * 255)},${Math.round(light.b * 255)})`;
+  if (css !== lastSwatch) {
+    lastSwatch = css;
+    swatch.style.background = css;
+    lightValue.textContent = Math.max(light.r, light.g, light.b).toFixed(2);
+  }
+  requestAnimationFrame(frame);
+}
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else swatch.requestFullscreen().catch(() => {});
+}
+$("fullscreen-btn").addEventListener("click", toggleFullscreen);
+swatch.addEventListener("dblclick", toggleFullscreen);
+
+// ---------------------------------------------------------------------------
+// Calculations: editor, parameters, stored in the browser
+// ---------------------------------------------------------------------------
+
+const editor = $("calc-code");
+const calcSelect = $("calc-select");
+const calcStatus = $("calc-status");
+
+const calc = {
+  name: null,
+  savedCode: "",       // what is stored for `name`
+  def: null,           // last compiled definition that worked
+  compileTimer: null,
+  saveTimer: null,
+  compiling: 0,        // sequence number, so a slow stale compile can't win
+};
+
+const userNames = () => store.get("calcs.user", []);
+const allNames = () => [...new Set([...Object.keys(BUILTIN_CALCS), ...userNames()])];
+const storedCode = (name) => store.get("code." + name, null) ?? BUILTIN_CALCS[name] ?? "";
+const paramValues = () => store.get("params." + calc.name, {});
+const NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
+
+function renderParams(def, values) {
+  const box = $("params");
+  if (!def.params.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.textContent = "Keine Parameter. `export const params = { name: { value, min, max } }` erzeugt Schieberegler.";
+    box.replaceChildren(empty);
+    return;
+  }
+  box.replaceChildren(...def.params.map((p) => {
+    const control = document.createElement("div");
+    control.className = "control";
+    const setValue = (v) => {
+      const next = { ...engine.values, [p.key]: v };
+      store.set("params." + calc.name, next);
+      reportRuntime(engine.setValues(next));
+    };
+    const addHint = () => {
+      if (!p.hint) return;
+      const hint = document.createElement("div");
+      hint.className = "hint";
+      hint.textContent = p.hint;
+      control.appendChild(hint);
+    };
+    if (p.toggle) {
+      const label = document.createElement("label");
+      label.className = "toggle-param";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = values[p.key] >= 0.5;
+      box.addEventListener("change", () => setValue(box.checked ? 1 : 0));
+      label.append(box, " " + p.label);
+      control.appendChild(label);
+      addHint();
+      return control;
+    }
+    const label = document.createElement("label");
+    const value = document.createElement("span");
+    value.className = "value";
+    const decimals = Math.max(0, -Math.floor(Math.log10(p.step) + 1e-9));
+    const show = (v) => { value.textContent = v.toFixed(decimals); };
+    label.append(p.label + ": ", value, p.unit ? " " + p.unit : "");
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.min = p.min; slider.max = p.max; slider.step = p.step;
+    slider.value = values[p.key];
+    show(values[p.key]);
+    slider.addEventListener("input", () => {
+      const v = parseFloat(slider.value);
+      show(v);
+      setValue(v);
+    });
+    control.append(label, slider);
+    addHint();
+    return control;
+  }));
+}
+
+function reportRuntime(error) {
+  if (error) setStatus(calcStatus, errorText(error), true);
+  else if (calcStatus.classList.contains("error")) setStatus(calcStatus, "läuft");
+}
+
+const errorText = (err) => (err.line ? `Zeile ${err.line}: ` : "") + err.message;
+
+async function applyCode({ save }) {
+  const seq = ++calc.compiling;
+  const code = editor.value;
+  let def;
+  try {
+    def = await compileCalc(code);
+  } catch (err) {
+    if (seq === calc.compiling) setStatus(calcStatus, errorText(err) + " (letzte funktionierende Version läuft weiter)", true);
+    return;
+  }
+  if (seq !== calc.compiling) return;
+  const values = resolveValues(def.params, paramValues());
+  const error = engine.setCalc(def, values);
+  if (error) {
+    setStatus(calcStatus, errorText(error) + (calc.def ? " (letzte funktionierende Version läuft weiter)" : ""), true);
+    return;
+  }
+  calc.def = def;
+  renderParams(def, values);
+  setStatus(calcStatus, code === calc.savedCode ? "läuft" : "läuft · ungespeichert");
+  if (save && code !== calc.savedCode) {
+    clearTimeout(calc.saveTimer);
+    calc.saveTimer = setTimeout(saveCode, SAVE_DELAY_MS);
+  }
+}
+
+function saveCode() {
+  const code = editor.value;
+  if (code === BUILTIN_CALCS[calc.name]) store.remove("code." + calc.name);
+  else store.set("code." + calc.name, code);
+  calc.savedCode = code;
+  updateResetButton();
+  if (!calcStatus.classList.contains("error")) setStatus(calcStatus, "läuft · gespeichert");
+}
+
+function updateResetButton() {
+  $("calc-reset").hidden = !(calc.name in BUILTIN_CALCS) || editor.value === BUILTIN_CALCS[calc.name];
+}
+
+async function openCalc(name) {
+  clearTimeout(calc.compileTimer);
+  clearTimeout(calc.saveTimer);
+  calc.name = name;
+  calc.savedCode = storedCode(name);
+  calc.def = null;
+  editor.value = calc.savedCode;
+  fillCalcSelect();
+  store.set("calc", name);
+  updateResetButton();
+  await applyCode({ save: false });
+}
+
+function fillCalcSelect() {
+  calcSelect.replaceChildren(...allNames().map((n) => new Option(n + (n in BUILTIN_CALCS ? "" : " (eigene)"), n)));
+  calcSelect.value = calc.name;
+}
+
+async function createCalc(name, code) {
+  if (!NAME_RE.test(name)) throw new Error("Name: nur Buchstaben, Ziffern, - und _");
+  if (allNames().includes(name)) throw new Error(`"${name}" gibt es schon`);
+  store.set("calcs.user", [...userNames(), name]);
+  store.set("code." + name, code);
+  await openCalc(name);
+}
+
+editor.addEventListener("input", () => {
+  clearTimeout(calc.compileTimer);
+  setStatus(calcStatus, "bearbeite…");
+  calc.compileTimer = setTimeout(() => applyCode({ save: true }).then(updateResetButton), COMPILE_DELAY_MS);
+});
+
+editor.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Tab" || ev.shiftKey || ev.ctrlKey || ev.altKey) return;
+  ev.preventDefault();
+  document.execCommand("insertText", false, "  ");
+});
+
+calcSelect.addEventListener("change", () => openCalc(calcSelect.value));
+
+$("calc-new").addEventListener("click", async () => {
+  const name = (prompt("Name der neuen Berechnung (Buchstaben, Ziffern, - und _):", calc.name ? calc.name + "-kopie" : "my-calc") || "").trim();
+  if (!name) return;
+  try { await createCalc(name, editor.value || STARTER); } catch (err) { setStatus(calcStatus, err.message, true); }
+});
+
+$("calc-export").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([editor.value], { type: "text/javascript" }));
+  a.download = calc.name + ".js";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+$("calc-import").addEventListener("click", () => $("calc-file-input").click());
+$("calc-file-input").addEventListener("change", async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = "";
+  if (!file) return;
+  let name = file.name.replace(/\.(m?js)$/i, "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40);
+  const code = await file.text();
+  try {
+    if (allNames().includes(name)) {
+      if (!confirm(`"${name}" überschreiben?`)) return;
+      store.set("code." + name, code);
+      await openCalc(name);
+    } else {
+      await createCalc(name, code);
+    }
+  } catch (err) { setStatus(calcStatus, err.message, true); }
+});
+
+$("calc-reset").addEventListener("click", async () => {
+  if (!(calc.name in BUILTIN_CALCS) || !confirm("Eigene Änderungen verwerfen?")) return;
+  store.remove("code." + calc.name);
+  await openCalc(calc.name);
+});
+
+$("params-reset").addEventListener("click", () => {
+  if (!calc.def) return;
+  store.set("params." + calc.name, {});
+  const values = resolveValues(calc.def.params, {});
+  renderParams(calc.def, values);
+  reportRuntime(engine.setValues(values));
+});
+
+const STARTER = `export const params = {
+  release: { label: "Release", value: 200, min: 0, max: 1000, step: 10, unit: "ms" },
+};
+
+export function create({ lib }) {
+  const onset = lib.onset();
+  const envelope = lib.follower();
+  return (frame, p) => {
+    const hit = onset(frame.mag);
+    return { light: envelope(hit, p.release), plots: { onset: hit } };
+  };
+}
+`;
+
+// ---------------------------------------------------------------------------
+// Gateway (ESP32-C3 over Web Serial) + devices
+// ---------------------------------------------------------------------------
+
+const gwBtn = $("gw-btn");
+const logLines = [];
+let gwInfo = null;
+
+function log(text) {
+  const t = new Date().toLocaleTimeString();
+  logLines.push(`${t}  ${text}`);
+  if (logLines.length > 200) logLines.shift();
+  $("gw-log").textContent = logLines.join("\n");
+  $("gw-log").scrollTop = 1e9;
+}
+
+function onGatewayState(connected, reason) {
+  setTimeout(updateFirmwareButton);
+  gwBtn.textContent = connected ? "Verbunden · trennen" : "Verbinden";
+  gwBtn.classList.toggle("active", connected);
+  $("poll-btn").disabled = !connected;
+  $("wifi-btn").disabled = !connected;
+  $("app-upload").disabled = !connected;
+  if (!connected) { $("gw-live").textContent = ""; $("wifi-form").hidden = true; }
+  setStatus($("gw-status"), connected ? "" : reason || "", Boolean(reason));
+  log(connected ? "USB verbunden" : "USB getrennt" + (reason ? ": " + reason : ""));
+}
+
+function onGatewayMessage(msg) {
+  switch (msg.t) {
+    case "hello":
+      gwInfo = msg;
+      $("gw-info").textContent = `${msg.fw} · ${msg.mode === "ap" ? "Access Point" : "Station"} „${msg.ssid}“, Kanal ${msg.ch}, IP ${msg.ip}` +
+        (msg.wifi ? "" : " · WLAN nicht verbunden");
+      log("Gateway: " + $("gw-info").textContent);
+      updateFirmwareButton();
+      break;
+    case "node":
+      if (!devices.nodes.has(msg.ip)) log(`Knoten gefunden: ${msg.name} @ ${msg.ip}, Universe ${msg.uni}`);
+      devices.addNode(msg);
+      break;
+    case "gone":
+      log(`Knoten weg (kein ArtPollReply mehr): ${msg.ip}`);
+      devices.removeNode(msg.ip);
+      break;
+    case "stats":
+      devices.setLive(msg.ip, msg.txt);
+      break;
+    case "gw": {
+      const s = gateway.stats;
+      $("gw-live").textContent = `C3: ${msg.in} Pakete/s von USB, ${msg.out} Art-Net/s gesendet` +
+        (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
+        (msg.nonode ? `, ${msg.nonode} verworfen (noch kein Knoten gefunden)` : "") +
+        (msg.nodes != null ? `, ${msg.nodes} Knoten` : "") +
+        `, ${msg.sta} WLAN-Client(s), längste Loop ${msg.loop} µs` + (msg.rssi ? `, RSSI ${msg.rssi} dBm` : "");
+      $("tx-live").textContent = `Browser: ${s.frames} USB-Writes/s, ${s.dropped} verworfen`;
+      s.frames = 0; s.dropped = 0; s.bytes = 0;
+      break;
+    }
+    default:
+      log(msg.msg ?? JSON.stringify(msg));
+  }
+}
+
+gwBtn.addEventListener("click", async () => {
+  if (gateway.connected) { await gateway.close(); return; }
+  setStatus($("gw-status"), "verbinde…");
+  try { await gateway.connect(); } catch (err) {
+    setStatus($("gw-status"), err.name === "NotFoundError" ? "kein Port gewählt" : err.message, err.name !== "NotFoundError");
+  }
+});
+
+$("poll-btn").addEventListener("click", () => { gateway.send(packet(CMD.POLL), true); log("ArtPoll gesendet"); });
+
+$("wifi-btn").addEventListener("click", () => {
+  const form = $("wifi-form");
+  form.hidden = !form.hidden;
+  if (!form.hidden && gwInfo) {
+    $("wifi-mode").value = gwInfo.mode;
+    $("wifi-ssid").value = gwInfo.ssid;
+    $("wifi-ch").value = gwInfo.mode === "ap" ? gwInfo.ch : 6;
+  }
+});
+
+$("wifi-save").addEventListener("click", () => {
+  const cfg = { mode: $("wifi-mode").value, ssid: $("wifi-ssid").value.trim(), pass: $("wifi-pass").value,
+                channel: parseInt($("wifi-ch").value, 10) || 6 };
+  if (!cfg.ssid || cfg.ssid.length > 32) { setStatus($("gw-status"), "SSID: 1–32 Zeichen", true); return; }
+  if (cfg.pass && (cfg.pass.length < 8 || cfg.pass.length > 63)) { setStatus($("gw-status"), "Passwort: leer oder 8–63 Zeichen", true); return; }
+  gateway.send(wifiPacket(cfg), true);
+  $("wifi-pass").value = "";
+  $("wifi-form").hidden = true;
+  log(`WLAN-Einstellungen gesendet (${cfg.mode}, „${cfg.ssid}“), C3 startet neu`);
+});
+
+// ---- firmware update (hosted version only) ----
+let fwLatest = null;
+
+function updateFirmwareButton() {
+  const btn = $("fw-btn");
+  if (!fwLatest) { btn.hidden = true; return; }
+  btn.hidden = false;
+  const current = gwInfo && gateway.connected ? reportedVersion(gwInfo) : null;
+  const outdated = current !== null && current < fwLatest.version;
+  btn.textContent = outdated ? `Firmware-Update v${current} → v${fwLatest.version}` : `Firmware v${fwLatest.version} flashen…`;
+  btn.classList.toggle("active", outdated);
+  btn.title = "Schreibt die Gateway-Firmware per USB auf den C3. WLAN-Einstellungen bleiben erhalten.";
+}
+
+$("fw-btn").addEventListener("click", async () => {
+  if (!fwLatest || !confirm(`Firmware v${fwLatest.version} auf den ESP32-C3 schreiben?\nDauert ~20 s, WLAN-Einstellungen bleiben erhalten.`)) return;
+  const btn = $("fw-btn"), bar = $("fw-progress");
+  btn.disabled = true;
+  bar.hidden = false;
+  bar.value = 0;
+  setStatus($("gw-status"), "Firmware wird geschrieben – USB nicht trennen");
+  try {
+    await flashFirmware({ gateway, manifest: fwLatest, log, progress: (p) => { bar.value = p; } });
+    setStatus($("gw-status"), `Firmware v${fwLatest.version} geschrieben`);
+  } catch (err) {
+    setStatus($("gw-status"), "Flashen fehlgeschlagen: " + (err.message || err), true);
+    log("Flashen fehlgeschlagen: " + (err.message || err));
+  } finally {
+    btn.disabled = false;
+    bar.hidden = true;
+  }
+});
+
+// ---- the app itself as a file on the C3 (started by dist/c3_loader.html) ----
+async function storeApp(bytes, source) {
+  const bar = $("fw-progress");
+  bar.hidden = false;
+  bar.value = 0;
+  $("app-upload").disabled = true;
+  setStatus($("gw-status"), "App wird auf den C3 geschrieben…");
+  try {
+    const t0 = performance.now();
+    const size = await uploadFile(gateway, "app.html", bytes, (p) => { bar.value = p; });
+    const s = ((performance.now() - t0) / 1000).toFixed(1);
+    setStatus($("gw-status"), `App gespeichert (${(size / 1024).toFixed(0)} KB in ${s} s)`);
+    log(`App auf C3 gespeichert: ${source}, ${size} Bytes, ${s} s`);
+  } catch (err) {
+    setStatus($("gw-status"), "Speichern fehlgeschlagen: " + err.message, true);
+  } finally {
+    bar.hidden = true;
+    $("app-upload").disabled = !gateway.connected;
+  }
+}
+
+$("app-upload").addEventListener("click", async () => {
+  // Hosted version: the single-file build sits next to the page. From a file
+  // (file://) the page can't read itself: pick dist/c3_sender.html instead.
+  try {
+    const resp = await fetch(new URL("c3_sender.html", document.baseURI), { cache: "no-cache" });
+    if (resp.ok) {
+      const old = await fileInfo(gateway, "app.html").catch(() => -1);
+      if (!confirm(`App (${location.host}) auf den C3 schreiben?` + (old >= 0 ? ` Ersetzt die gespeicherte (${(old / 1024).toFixed(0)} KB).` : ""))) return;
+      await storeApp(new Uint8Array(await resp.arrayBuffer()), "online-Version");
+      return;
+    }
+  } catch { /* file:// or offline */ }
+  $("app-file").click();
+});
+
+$("app-file").addEventListener("change", async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = "";
+  if (file) await storeApp(new Uint8Array(await file.arrayBuffer()), file.name);
+});
+
+$("add-device").addEventListener("click", () => devices.add());
+
+// White/black once a second on every enabled device, independent of audio.
+$("test-btn").addEventListener("click", () => {
+  const btn = $("test-btn");
+  if (testTimer !== null) {
+    clearInterval(testTimer);
+    testTimer = null;
+    btn.textContent = "Testblitz";
+    btn.classList.remove("active");
+    devices.push(0, 0, 0, 0, true);
+    return;
+  }
+  let on = false;
+  const flash = () => { on = !on; const v = on ? 255 : 0; devices.push(v, v, v, v, true); };
+  btn.textContent = "Testblitz stoppen";
+  btn.classList.add("active");
+  flash();
+  testTimer = setInterval(flash, TEST_PERIOD_MS);
+});
+
+// ---------------------------------------------------------------------------
+
+async function init() {
+  if (!Gateway.supported) {
+    gwBtn.disabled = true;
+    setStatus($("gw-status"), "Dieser Browser kann kein Web Serial: Chrome oder Edge am Desktop verwenden" +
+      (window.isSecureContext ? "" : " (und die Seite per https, localhost oder als Datei öffnen)"), true);
+  }
+  devices.render();
+  updateInputFields();
+  // Hosted version: installable app (offline via service worker) + firmware updates.
+  if (flashAvailable() && "serviceWorker" in navigator && document.querySelector('link[rel="manifest"]')) {
+    navigator.serviceWorker.register("sw.js").catch((err) => log("Service Worker: " + err.message));
+  }
+  latestFirmware().then((m) => { fwLatest = m; updateFirmwareButton(); });
+  requestAnimationFrame(frame);
+  const wanted = store.get("calc", "flash-decay");
+  await openCalc(allNames().includes(wanted) ? wanted : allNames()[0]);
+  // Plug and play: a port this page was allowed before connects without the
+  // picker -- now, and whenever the C3 is plugged in (or re-enumerates after
+  // a restart) while the page is open.
+  if (Gateway.supported) {
+    navigator.serial.addEventListener("connect", (ev) => {
+      if (!gateway.connected && !gateway.hold) setTimeout(() => gateway.connect({ port: ev.target }).catch((err) => log("Auto-Verbinden: " + err.message)), 300);
+    });
+    if (await gateway.knownPort()) gateway.connect({ pick: false }).catch(() => {});
+  }
+}
+
+init();
+
+return {  };
+})();
+
+</script>
+</body>
+</html>

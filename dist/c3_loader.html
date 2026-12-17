@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>c3-sender · Loader</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #0d0d0d; color: #fff; font: 15px system-ui, "Segoe UI", sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 12vh 24px; text-align: center; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; }
+  p { color: #c3c2b7; font-size: 13px; line-height: 1.5; }
+  button { margin: 22px 0 10px; padding: 14px 26px; font: inherit; font-weight: 600; border-radius: 10px; border: 1px solid #2c2c2a; background: #16283f; color: #fff; cursor: pointer; }
+  button:hover:not(:disabled) { background: #1c3654; }
+  button:disabled { opacity: .5; cursor: default; }
+  progress { width: 100%; }
+  #status { min-height: 20px; color: #898781; font-size: 13px; }
+  #status.error { color: #e05a4e; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Licht-App starten</h1>
+  <p>Diese Seite enthält nur den Loader. Die eigentliche App liegt im Flash des ESP32-C3 und wird beim Start per USB geladen. So passt sie immer zur Firmware des Geräts.</p>
+  <button id="go" type="button">App vom C3 laden</button>
+  <div><progress id="bar" max="1" value="0" hidden></progress></div>
+  <div id="status"></div>
+  <p id="hint"></p>
+</main>
+<script>
+// Loader: reads "app.html" from the C3 (firmware v3+, command 0x05 FREAD)
+// and replaces this page with it. The serial port is closed first, so the
+// app connects to it again by itself (same origin, already granted).
+"use strict";
+const VID = 0x303a;
+const $ = (id) => document.getElementById(id);
+const status = (t, err = false) => { $("status").textContent = t; $("status").classList.toggle("error", err); };
+let busy = false;
+
+function cobs(src) {
+  const out = new Uint8Array(src.length + Math.ceil(src.length / 254) + 2);
+  let codeAt = 0, o = 1, code = 1;
+  for (const b of src) {
+    if (b === 0) { out[codeAt] = code; codeAt = o++; code = 1; }
+    else { out[o++] = b; if (++code === 0xff) { out[codeAt] = code; codeAt = o++; code = 1; } }
+  }
+  out[codeAt] = code; out[o++] = 0;
+  return out.subarray(0, o);
+}
+function packet(cmd, body) {
+  const raw = new Uint8Array(body.length + 2);
+  raw[0] = cmd; raw.set(body, 1);
+  let x = 0; for (let i = 0; i < raw.length - 1; i++) x ^= raw[i];
+  raw[raw.length - 1] = x;
+  return cobs(raw);
+}
+
+async function readApp(port) {
+  await port.open({ baudRate: 921600, bufferSize: 65536 });
+  try { await port.setSignals({ dataTerminalReady: true, requestToSend: false }); } catch {}
+  const reader = port.readable.getReader();
+  const writer = port.writable.getWriter();
+  const dec = new TextDecoder();
+  let buf = "", size = -1, parts = [], got = 0, result = null, error = null;
+  const timer = setTimeout(() => { error = new Error("keine Antwort vom C3 (Firmware ab v3 nötig)"); reader.cancel(); }, 5000);
+  try {
+    await writer.write(packet(5, new TextEncoder().encode("app.html\0")));
+    while (!result && !error) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line.startsWith("{")) continue;
+        let m; try { m = JSON.parse(line); } catch { continue; }
+        if (m.t === "ferr") error = new Error(m.msg === "Datei fehlt" ? "Auf dem C3 ist noch keine App gespeichert." : "C3: " + m.msg);
+        else if (m.t === "fbegin") { size = m.size; $("bar").hidden = false; }
+        else if (m.t === "fdata" && size >= 0) {
+          const bin = atob(m.b64), bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          if (m.off !== got) { error = new Error("Übertragung unvollständig"); break; }
+          parts.push(bytes); got += bytes.length;
+          $("bar").value = got / size;
+        } else if (m.t === "fend" && size >= 0) {
+          if (got !== size) error = new Error(`Größe ${got} statt ${size}`);
+          else result = new TextDecoder().decode(await new Blob(parts).arrayBuffer());
+        }
+      }
+    }
+  } finally {
+    clearTimeout(timer);
+    try { await reader.cancel(); } catch {}
+    reader.releaseLock();
+    writer.releaseLock();
+    await port.close().catch(() => {});
+  }
+  if (error) throw error;
+  if (!result) throw new Error("Verbindung abgebrochen");
+  return result;
+}
+
+async function start(port) {
+  if (busy || window.__c3AppStarted) return;
+  busy = true;
+  $("go").disabled = true;
+  status("lade App vom C3…");
+  try {
+    if (!port) port = await navigator.serial.requestPort({ filters: [{ usbVendorId: VID }] });
+    const t0 = performance.now();
+    const html = await readApp(port);
+    status(`geladen (${(html.length / 1024).toFixed(0)} KB, ${((performance.now() - t0) / 1000).toFixed(1)} s), starte…`);
+    window.__c3AppStarted = true;
+    document.open();
+    document.write(html);
+    document.close();
+  } catch (err) {
+    status(err.name === "NotFoundError" ? "kein Gerät gewählt" : err.message, err.name !== "NotFoundError");
+    if (/keine App/.test(err.message)) $("hint").textContent = "Die App einmal normal öffnen (c3_sender.html), verbinden und „App auf C3 speichern…“ klicken.";
+  } finally {
+    busy = false;
+    if (!window.__c3AppStarted) $("go").disabled = false; // else this page is gone
+  }
+}
+
+if (!("serial" in navigator)) {
+  status("Dieser Browser kann kein Web Serial: Chrome oder Edge am Desktop verwenden.", true);
+  $("go").disabled = true;
+} else {
+  $("go").addEventListener("click", () => start());
+  // Plug and start: a C3 this page was allowed before loads without a click,
+  // now and whenever it is plugged in while the page is open.
+  navigator.serial.addEventListener("connect", (ev) => setTimeout(() => start(ev.target), 500));
+  navigator.serial.getPorts().then((ports) => {
+    const p = ports.find((x) => x.getInfo().usbVendorId === VID);
+    if (p) start(p);
+  });
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>c3-sender · live-light</title>
+<link rel="stylesheet" href="app.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<meta name="theme-color" content="#0d0d0d">
+</head>
+<body>
+<div class="root">
+  <h1>c3-sender</h1>
+  <p class="subtitle">Audio &rarr; live-light-Berechnung im Browser &rarr; USB (Web Serial) &rarr; ESP32-C3 &rarr; Art-Net per WLAN. Kein Server, keine Installation.</p>
+
+  <div class="panel">
+    <div class="row">
+      <h2>Gateway (ESP32-C3)</h2>
+      <button id="gw-btn" type="button" class="toggle">Verbinden</button>
+      <button id="poll-btn" type="button" class="btn" disabled title="ArtPoll: Knoten im WLAN suchen">Knoten suchen</button>
+      <button id="wifi-btn" type="button" class="btn" disabled>WLAN&hellip;</button>
+      <button id="fw-btn" type="button" class="btn" hidden>Firmware&hellip;</button>
+      <button id="app-upload" type="button" class="btn" disabled title="Speichert diese App als Datei im Flash des C3. Die Loader-Seite (c3_loader.html) startet sie von dort.">App auf C3 speichern&hellip;</button>
+      <input type="file" id="app-file" accept=".html,text/html" hidden>
+      <progress id="fw-progress" max="1" value="0" hidden></progress>
+      <span class="status" id="gw-status"></span>
+    </div>
+    <div class="live" id="gw-info"></div>
+    <div class="live" id="gw-live"></div>
+    <div id="nodes" class="nodes"></div>
+    <div class="row wifi-form" id="wifi-form" hidden>
+      <label class="field">Modus <select id="wifi-mode"><option value="ap">C3 = Access Point</option><option value="sta">C3 tritt WLAN bei</option></select></label>
+      <label class="field">SSID <input type="text" id="wifi-ssid" size="14"></label>
+      <label class="field">Passwort <input type="password" id="wifi-pass" size="14" autocomplete="off"></label>
+      <label class="field">Kanal <input type="number" id="wifi-ch" min="1" max="13" value="6"></label>
+      <button id="wifi-save" type="button" class="btn">Speichern + C3 neu starten</button>
+    </div>
+    <div class="hint" id="gw-hint">Chrome oder Edge (Desktop). Firmware: <code>firmware/c3_artnet_gateway</code>. Im AP-Modus öffnet der C3 das WLAN &bdquo;ART-NET&ldquo;, die Knoten verbinden sich damit, der Laptop braucht kein Hotspot.</div>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <label class="field">Audio <select id="input-select"></select></label>
+      <label class="field" id="device-field" hidden>Gerät <select id="device-select"><option value="">Standard-Eingang</option></select></label>
+      <label class="field" id="file-field" hidden>Datei <input type="file" id="file-input" accept="audio/*"></label>
+      <button id="start-btn" type="button" class="toggle">Start</button>
+      <button id="loop-btn" type="button" class="btn" disabled title="Keine neuen Daten mehr, die letzten 8 s wiederholen: gleicher Input zum Vergleichen von Einstellungen.">Letzte 8 s loopen</button>
+      <span class="status" id="input-status"></span>
+    </div>
+    <div class="hint" id="input-hint"></div>
+  </div>
+
+  <div class="charts-row">
+    <div class="panel chart-panel">
+      <div class="row chart-head">
+        <h2>1. Spektrum</h2>
+        <select id="spectrum-mode">
+          <option value="spectrum">Spektrum</option>
+          <option value="spectrogram">Spektrogramm</option>
+        </select>
+      </div>
+      <div class="chart-wrap" id="spectrum"></div>
+      <div class="chart-wrap" id="spectrogram" hidden></div>
+      <p class="chart-caption" id="caption-spectrum">Was die Berechnung alle 10&nbsp;ms als <code>frame.mag</code> bekommt.</p>
+      <p class="chart-caption" id="caption-spectrogram" hidden>Die letzten 8&nbsp;s von <code>frame.mag</code>, gleiche Zeitachse wie die anderen Diagramme.</p>
+    </div>
+    <div class="panel chart-panel">
+      <h2>2. Signale</h2>
+      <div class="legend-row" id="signals-legend"></div>
+      <div class="chart-wrap" id="signals-chart"></div>
+      <p class="chart-caption">Alle Werte aus <code>plots</code>, 0&ndash;1.</p>
+    </div>
+    <div class="panel chart-panel">
+      <h2>3. Licht</h2>
+      <div class="light-row">
+        <div id="swatch" title="Doppelklick: Vollbild"></div>
+        <div class="light-readout">
+          <span class="value" id="light-value">0.00</span>
+          <button id="fullscreen-btn" type="button" class="btn">Vollbild &#x2922;</button>
+        </div>
+        <div class="chart-wrap" id="light-chart"></div>
+      </div>
+      <p class="chart-caption">Diese Farbe geht an alle aktiven Geräte.</p>
+    </div>
+  </div>
+
+  <div class="panel calc-panel">
+    <div class="calc-editor">
+      <div class="row">
+        <label class="field">Berechnung <select id="calc-select"></select></label>
+        <button id="calc-new" type="button" class="btn">Neu&hellip;</button>
+        <button id="calc-import" type="button" class="btn">Import .js</button>
+        <button id="calc-export" type="button" class="btn">Export .js</button>
+        <button id="calc-reset" type="button" class="btn" hidden>Original wiederherstellen</button>
+        <input type="file" id="calc-file-input" accept=".js,.mjs,text/javascript" hidden>
+        <span class="status" id="calc-status"></span>
+      </div>
+      <textarea id="calc-code" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
+      <div class="hint">
+        Läuft beim Tippen und wird im Browser gespeichert (localStorage), sobald es funktioniert. Gleiches Format wie live-light: <code>create(ctx)</code> gibt <code>(frame, p) =&gt; result</code> zurück, Hilfen in <code>ctx.lib</code>.
+      </div>
+    </div>
+    <div class="calc-params">
+      <div class="row">
+        <h2>Parameter</h2>
+        <button id="params-reset" type="button" class="btn">Reset</button>
+      </div>
+      <div id="params"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <h2>Ausgabegeräte (Art-Net)</h2>
+      <button id="add-device" type="button" class="btn">+ Gerät</button>
+      <button id="test-btn" type="button" class="btn" title="Weiß/Schwarz im Sekundentakt an alle aktiven Geräte, ohne Audio.">Testblitz</button>
+      <span class="live" id="tx-live"></span>
+    </div>
+    <div id="devices"></div>
+    <datalist id="node-list"></datalist>
+    <div class="hint">Layout = aufeinanderfolgende DMX-Kanäle ab Start-CH: <code>r</code>, <code>g</code>, <code>b</code>, <code>strobe</code> oder Konstante (<code>mode</code>/<code>on</code> = 255, <code>off</code> = 0, 0&ndash;255). Strobe-Knoten: <code>mode,strobe,r,g,b</code> ab CH19. WS2812: <code>r,g,b</code> &times; Pixelzahl.
+      <b>Ziel &bdquo;Alle Knoten&ldquo;</b>: jeder gefundene Knoten bekommt jedes Paket per Unicast und nimmt nur sein Universe. Unterschiedliche Kanalbelegungen also über verschiedene Universes trennen (Strobe U0, WS2812 U1). &bdquo;Feste IP&ldquo; bleibt für dedizierte Steuerung. Neue Farbe geht sofort raus, eine unveränderte wird 25&times;/s wiederholt.</div>
+  </div>
+
+  <div class="panel">
+    <h2>Gateway-Log</h2>
+    <pre id="gw-log"></pre>
+  </div>
+</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

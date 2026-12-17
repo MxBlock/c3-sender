@@ -1,0 +1,661 @@
+// c3-sender: live-light without the Python server.
+//
+//   AudioFeed --(mag, rms per hop)--> Engine --(r, g, b per hop)--> Devices --> Gateway (Web Serial)
+//                                       |                                          |
+//                    calc editor ------>+                                 ESP32-C3 -> Art-Net
+//                                       |
+//                    charts <-----------+
+//
+// Engine, calc, lib, audio analysis and charts are live-light's modules,
+// unchanged. Calculations are stored in the browser (localStorage) instead
+// of calcs/*.js on disk; the built-in ones come from generated.js.
+
+import { AudioFeed, INPUTS, listInputDevices } from "./audio.js";
+import { compileCalc, resolveValues } from "./calc.js";
+import { createSpectrogram, createSpectrum, createTimeChart, seriesStyle } from "./chart.js";
+import { Engine } from "./engine.js";
+import { Devices } from "./devices.js";
+import { Gateway, packet, wifiPacket, CMD } from "./gateway.js";
+import { fileInfo, uploadFile } from "./files.js";
+import { flashAvailable, flashFirmware, latestFirmware, reportedVersion } from "./flash.js";
+import { BUILTIN_CALCS } from "./generated.js";
+import { store } from "./store.js";
+
+const HOP_MS = 10;
+const WINDOW_MS = 8000;
+const FFT_SIZE = 2048;
+const COMPILE_DELAY_MS = 300;  // after the last keystroke
+const SAVE_DELAY_MS = 800;     // after the last successful compile
+const TEST_PERIOD_MS = 1000;
+
+const $ = (id) => document.getElementById(id);
+
+const engine = new Engine({ hopMs: HOP_MS, windowMs: WINDOW_MS, fftSize: FFT_SIZE });
+const light = { r: 0, g: 0, b: 0 }; // what is going out right now
+let testTimer = null;
+
+const gateway = new Gateway({ onMessage: onGatewayMessage, onState: onGatewayState });
+const devices = new Devices($("devices"), gateway);
+
+engine.onOutput = (r, g, b) => {
+  light.r = r; light.g = g; light.b = b;
+  if (testTimer === null) devices.push(Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), 0);
+};
+
+const setStatus = (el, text, isError = false) => {
+  el.textContent = text || "";
+  el.classList.toggle("error", isError);
+};
+
+
+// ---------------------------------------------------------------------------
+// Audio input
+// ---------------------------------------------------------------------------
+
+const feed = new AudioFeed({
+  hopMs: HOP_MS,
+  fftSize: FFT_SIZE,
+  onFrame: (mag, rms) => engine.push(mag, rms),
+  onStop: (reason) => {
+    $("start-btn").textContent = "Start";
+    $("start-btn").classList.remove("active");
+    $("loop-btn").disabled = !engine.hops;
+    setLooping(false);
+    setStatus($("input-status"), reason || "stopped", Boolean(reason));
+    devices.push(0, 0, 0, 0, true);
+  },
+});
+
+const inputSelect = $("input-select");
+for (const input of INPUTS) inputSelect.add(new Option(input.label, input.id));
+inputSelect.value = store.get("input", "tab");
+if (!inputSelect.value) inputSelect.value = "tab";
+
+async function updateInputFields() {
+  const id = inputSelect.value;
+  store.set("input", id);
+  $("input-hint").textContent = INPUTS.find((i) => i.id === id).hint;
+  $("device-field").hidden = id !== "device";
+  $("file-field").hidden = id !== "file";
+  if (id === "device") await fillDevices();
+}
+
+async function fillDevices() {
+  const select = $("device-select");
+  const keep = select.value || store.get("device", "");
+  const devices = await listInputDevices().catch(() => []);
+  select.replaceChildren(new Option("Default input", ""));
+  devices.forEach((d, i) => d.deviceId && d.deviceId !== "default" && select.add(new Option(d.label || "Input " + (i + 1), d.deviceId)));
+  select.value = keep;
+  if (select.value !== keep) select.value = "";
+}
+
+inputSelect.addEventListener("change", updateInputFields);
+$("device-select").addEventListener("change", () => store.set("device", $("device-select").value));
+
+$("start-btn").addEventListener("click", async () => {
+  if (feed.running) { feed.stop(); return; }
+  setStatus($("input-status"), "starting…");
+  try {
+    await feed.start(inputSelect.value, { deviceId: $("device-select").value, file: $("file-input").files[0] });
+  } catch (err) {
+    setStatus($("input-status"), err.message || String(err), true);
+    return;
+  }
+  if (!feed.running) return;
+  engine.setSampleRate(feed.sampleRate);
+  $("start-btn").textContent = "Stop";
+  $("start-btn").classList.add("active");
+  $("loop-btn").disabled = false;
+  setStatus($("input-status"), `running · ${feed.sampleRate} Hz`);
+  if (inputSelect.value === "device") fillDevices(); // labels become available after permission
+});
+
+function setLooping(looping) {
+  engine.setLooping(looping);
+  $("loop-btn").classList.toggle("active", looping);
+  $("loop-btn").textContent = looping ? "Zurück zu live" : "Letzte 8 s loopen";
+}
+$("loop-btn").addEventListener("click", () => setLooping(!engine.looping));
+
+// ---------------------------------------------------------------------------
+// Charts + light swatch
+// ---------------------------------------------------------------------------
+
+const playhead = () => (engine.looping ? engine.loopPos : null);
+const hasData = () => engine.hops > 0;
+
+const spectrumView = createSpectrum($("spectrum"), () =>
+  hasData() ? { mag: engine.mags.subarray(engine.current * engine.nBins, (engine.current + 1) * engine.nBins), binHz: engine.binHz } : null);
+const spectrogramView = createSpectrogram($("spectrogram"), () =>
+  hasData() ? { mags: engine.mags, nBins: engine.nBins, size: engine.size, start: engine.head, hops: engine.hops,
+                binHz: engine.binHz, hopMs: HOP_MS, playhead: playhead() } : null);
+
+// Panel 1 shows one of the two views; the choice is remembered.
+const SPECTRUM_MODES = { spectrum: spectrumView, spectrogram: spectrogramView };
+let spectrum = spectrumView;
+function setSpectrumMode(mode) {
+  if (!(mode in SPECTRUM_MODES)) mode = "spectrum";
+  $("spectrum-mode").value = mode;
+  for (const name in SPECTRUM_MODES) {
+    $(name).hidden = name !== mode;
+    $("caption-" + name).hidden = name !== mode;
+  }
+  spectrum = SPECTRUM_MODES[mode];
+  spectrum.draw();
+  store.set("spectrumMode", mode);
+}
+$("spectrum-mode").addEventListener("change", () => setSpectrumMode($("spectrum-mode").value));
+setSpectrumMode(store.get("spectrumMode", "spectrum"));
+
+let plotNames = "";
+const signals = createTimeChart($("signals-chart"), () => {
+  if (!hasData() || !engine.plots.size) return null;
+  let i = 0;
+  const series = [];
+  for (const [label, data] of engine.plots) series.push({ label, data, ...seriesStyle(i++) });
+  return { size: engine.size, start: engine.head, hopMs: HOP_MS, series, playhead: playhead() };
+});
+
+const lightChart = createTimeChart($("light-chart"), () => hasData() && engine.runner
+  ? { size: engine.size, start: engine.head, hopMs: HOP_MS, playhead: playhead(),
+      series: [{ label: "light", data: engine.light, color: "#e8e6dc", width: 2 }] }
+  : null, { height: 120 });
+
+function updateLegend() {
+  const names = [...engine.plots.keys()].join("\n");
+  if (names === plotNames) return;
+  plotNames = names;
+  $("signals-legend").replaceChildren(...[...engine.plots.keys()].map((name, i) => {
+    const { color, dash } = seriesStyle(i);
+    const item = document.createElement("span");
+    item.className = "legend-item";
+    const line = document.createElement("span");
+    line.className = "swatch-line" + (dash.length ? " dashed" : "");
+    line.style.borderColor = color;
+    item.append(line, name);
+    return item;
+  }));
+}
+
+const swatch = $("swatch");
+const lightValue = $("light-value");
+let drawnVersion = -1;
+let lastSwatch = "";
+
+function frame() {
+  if (engine.version !== drawnVersion) {
+    drawnVersion = engine.version;
+    updateLegend();
+    spectrum.draw();
+    signals.draw();
+    lightChart.draw();
+  } else {
+    if (spectrum.stale) spectrum.draw();
+    if (signals.stale) signals.draw();
+    if (lightChart.stale) lightChart.draw();
+  }
+  const css = `rgb(${Math.round(light.r * 255)},${Math.round(light.g * 255)},${Math.round(light.b * 255)})`;
+  if (css !== lastSwatch) {
+    lastSwatch = css;
+    swatch.style.background = css;
+    lightValue.textContent = Math.max(light.r, light.g, light.b).toFixed(2);
+  }
+  requestAnimationFrame(frame);
+}
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else swatch.requestFullscreen().catch(() => {});
+}
+$("fullscreen-btn").addEventListener("click", toggleFullscreen);
+swatch.addEventListener("dblclick", toggleFullscreen);
+
+// ---------------------------------------------------------------------------
+// Calculations: editor, parameters, stored in the browser
+// ---------------------------------------------------------------------------
+
+const editor = $("calc-code");
+const calcSelect = $("calc-select");
+const calcStatus = $("calc-status");
+
+const calc = {
+  name: null,
+  savedCode: "",       // what is stored for `name`
+  def: null,           // last compiled definition that worked
+  compileTimer: null,
+  saveTimer: null,
+  compiling: 0,        // sequence number, so a slow stale compile can't win
+};
+
+const userNames = () => store.get("calcs.user", []);
+const allNames = () => [...new Set([...Object.keys(BUILTIN_CALCS), ...userNames()])];
+const storedCode = (name) => store.get("code." + name, null) ?? BUILTIN_CALCS[name] ?? "";
+const paramValues = () => store.get("params." + calc.name, {});
+const NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
+
+function renderParams(def, values) {
+  const box = $("params");
+  if (!def.params.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.textContent = "Keine Parameter. `export const params = { name: { value, min, max } }` erzeugt Schieberegler.";
+    box.replaceChildren(empty);
+    return;
+  }
+  box.replaceChildren(...def.params.map((p) => {
+    const control = document.createElement("div");
+    control.className = "control";
+    const setValue = (v) => {
+      const next = { ...engine.values, [p.key]: v };
+      store.set("params." + calc.name, next);
+      reportRuntime(engine.setValues(next));
+    };
+    const addHint = () => {
+      if (!p.hint) return;
+      const hint = document.createElement("div");
+      hint.className = "hint";
+      hint.textContent = p.hint;
+      control.appendChild(hint);
+    };
+    if (p.toggle) {
+      const label = document.createElement("label");
+      label.className = "toggle-param";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = values[p.key] >= 0.5;
+      box.addEventListener("change", () => setValue(box.checked ? 1 : 0));
+      label.append(box, " " + p.label);
+      control.appendChild(label);
+      addHint();
+      return control;
+    }
+    const label = document.createElement("label");
+    const value = document.createElement("span");
+    value.className = "value";
+    const decimals = Math.max(0, -Math.floor(Math.log10(p.step) + 1e-9));
+    const show = (v) => { value.textContent = v.toFixed(decimals); };
+    label.append(p.label + ": ", value, p.unit ? " " + p.unit : "");
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.min = p.min; slider.max = p.max; slider.step = p.step;
+    slider.value = values[p.key];
+    show(values[p.key]);
+    slider.addEventListener("input", () => {
+      const v = parseFloat(slider.value);
+      show(v);
+      setValue(v);
+    });
+    control.append(label, slider);
+    addHint();
+    return control;
+  }));
+}
+
+function reportRuntime(error) {
+  if (error) setStatus(calcStatus, errorText(error), true);
+  else if (calcStatus.classList.contains("error")) setStatus(calcStatus, "läuft");
+}
+
+const errorText = (err) => (err.line ? `Zeile ${err.line}: ` : "") + err.message;
+
+async function applyCode({ save }) {
+  const seq = ++calc.compiling;
+  const code = editor.value;
+  let def;
+  try {
+    def = await compileCalc(code);
+  } catch (err) {
+    if (seq === calc.compiling) setStatus(calcStatus, errorText(err) + " (letzte funktionierende Version läuft weiter)", true);
+    return;
+  }
+  if (seq !== calc.compiling) return;
+  const values = resolveValues(def.params, paramValues());
+  const error = engine.setCalc(def, values);
+  if (error) {
+    setStatus(calcStatus, errorText(error) + (calc.def ? " (letzte funktionierende Version läuft weiter)" : ""), true);
+    return;
+  }
+  calc.def = def;
+  renderParams(def, values);
+  setStatus(calcStatus, code === calc.savedCode ? "läuft" : "läuft · ungespeichert");
+  if (save && code !== calc.savedCode) {
+    clearTimeout(calc.saveTimer);
+    calc.saveTimer = setTimeout(saveCode, SAVE_DELAY_MS);
+  }
+}
+
+function saveCode() {
+  const code = editor.value;
+  if (code === BUILTIN_CALCS[calc.name]) store.remove("code." + calc.name);
+  else store.set("code." + calc.name, code);
+  calc.savedCode = code;
+  updateResetButton();
+  if (!calcStatus.classList.contains("error")) setStatus(calcStatus, "läuft · gespeichert");
+}
+
+function updateResetButton() {
+  $("calc-reset").hidden = !(calc.name in BUILTIN_CALCS) || editor.value === BUILTIN_CALCS[calc.name];
+}
+
+async function openCalc(name) {
+  clearTimeout(calc.compileTimer);
+  clearTimeout(calc.saveTimer);
+  calc.name = name;
+  calc.savedCode = storedCode(name);
+  calc.def = null;
+  editor.value = calc.savedCode;
+  fillCalcSelect();
+  store.set("calc", name);
+  updateResetButton();
+  await applyCode({ save: false });
+}
+
+function fillCalcSelect() {
+  calcSelect.replaceChildren(...allNames().map((n) => new Option(n + (n in BUILTIN_CALCS ? "" : " (eigene)"), n)));
+  calcSelect.value = calc.name;
+}
+
+async function createCalc(name, code) {
+  if (!NAME_RE.test(name)) throw new Error("Name: nur Buchstaben, Ziffern, - und _");
+  if (allNames().includes(name)) throw new Error(`"${name}" gibt es schon`);
+  store.set("calcs.user", [...userNames(), name]);
+  store.set("code." + name, code);
+  await openCalc(name);
+}
+
+editor.addEventListener("input", () => {
+  clearTimeout(calc.compileTimer);
+  setStatus(calcStatus, "bearbeite…");
+  calc.compileTimer = setTimeout(() => applyCode({ save: true }).then(updateResetButton), COMPILE_DELAY_MS);
+});
+
+editor.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Tab" || ev.shiftKey || ev.ctrlKey || ev.altKey) return;
+  ev.preventDefault();
+  document.execCommand("insertText", false, "  ");
+});
+
+calcSelect.addEventListener("change", () => openCalc(calcSelect.value));
+
+$("calc-new").addEventListener("click", async () => {
+  const name = (prompt("Name der neuen Berechnung (Buchstaben, Ziffern, - und _):", calc.name ? calc.name + "-kopie" : "my-calc") || "").trim();
+  if (!name) return;
+  try { await createCalc(name, editor.value || STARTER); } catch (err) { setStatus(calcStatus, err.message, true); }
+});
+
+$("calc-export").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([editor.value], { type: "text/javascript" }));
+  a.download = calc.name + ".js";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+$("calc-import").addEventListener("click", () => $("calc-file-input").click());
+$("calc-file-input").addEventListener("change", async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = "";
+  if (!file) return;
+  let name = file.name.replace(/\.(m?js)$/i, "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 40);
+  const code = await file.text();
+  try {
+    if (allNames().includes(name)) {
+      if (!confirm(`"${name}" überschreiben?`)) return;
+      store.set("code." + name, code);
+      await openCalc(name);
+    } else {
+      await createCalc(name, code);
+    }
+  } catch (err) { setStatus(calcStatus, err.message, true); }
+});
+
+$("calc-reset").addEventListener("click", async () => {
+  if (!(calc.name in BUILTIN_CALCS) || !confirm("Eigene Änderungen verwerfen?")) return;
+  store.remove("code." + calc.name);
+  await openCalc(calc.name);
+});
+
+$("params-reset").addEventListener("click", () => {
+  if (!calc.def) return;
+  store.set("params." + calc.name, {});
+  const values = resolveValues(calc.def.params, {});
+  renderParams(calc.def, values);
+  reportRuntime(engine.setValues(values));
+});
+
+const STARTER = `export const params = {
+  release: { label: "Release", value: 200, min: 0, max: 1000, step: 10, unit: "ms" },
+};
+
+export function create({ lib }) {
+  const onset = lib.onset();
+  const envelope = lib.follower();
+  return (frame, p) => {
+    const hit = onset(frame.mag);
+    return { light: envelope(hit, p.release), plots: { onset: hit } };
+  };
+}
+`;
+
+// ---------------------------------------------------------------------------
+// Gateway (ESP32-C3 over Web Serial) + devices
+// ---------------------------------------------------------------------------
+
+const gwBtn = $("gw-btn");
+const logLines = [];
+let gwInfo = null;
+
+function log(text) {
+  const t = new Date().toLocaleTimeString();
+  logLines.push(`${t}  ${text}`);
+  if (logLines.length > 200) logLines.shift();
+  $("gw-log").textContent = logLines.join("\n");
+  $("gw-log").scrollTop = 1e9;
+}
+
+function onGatewayState(connected, reason) {
+  setTimeout(updateFirmwareButton);
+  gwBtn.textContent = connected ? "Verbunden · trennen" : "Verbinden";
+  gwBtn.classList.toggle("active", connected);
+  $("poll-btn").disabled = !connected;
+  $("wifi-btn").disabled = !connected;
+  $("app-upload").disabled = !connected;
+  if (!connected) { $("gw-live").textContent = ""; $("wifi-form").hidden = true; }
+  setStatus($("gw-status"), connected ? "" : reason || "", Boolean(reason));
+  log(connected ? "USB verbunden" : "USB getrennt" + (reason ? ": " + reason : ""));
+}
+
+function onGatewayMessage(msg) {
+  switch (msg.t) {
+    case "hello":
+      gwInfo = msg;
+      $("gw-info").textContent = `${msg.fw} · ${msg.mode === "ap" ? "Access Point" : "Station"} „${msg.ssid}“, Kanal ${msg.ch}, IP ${msg.ip}` +
+        (msg.wifi ? "" : " · WLAN nicht verbunden");
+      log("Gateway: " + $("gw-info").textContent);
+      updateFirmwareButton();
+      break;
+    case "node":
+      if (!devices.nodes.has(msg.ip)) log(`Knoten gefunden: ${msg.name} @ ${msg.ip}, Universe ${msg.uni}`);
+      devices.addNode(msg);
+      break;
+    case "gone":
+      log(`Knoten weg (kein ArtPollReply mehr): ${msg.ip}`);
+      devices.removeNode(msg.ip);
+      break;
+    case "stats":
+      devices.setLive(msg.ip, msg.txt);
+      break;
+    case "gw": {
+      const s = gateway.stats;
+      $("gw-live").textContent = `C3: ${msg.in} Pakete/s von USB, ${msg.out} Art-Net/s gesendet` +
+        (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
+        (msg.nonode ? `, ${msg.nonode} verworfen (noch kein Knoten gefunden)` : "") +
+        (msg.nodes != null ? `, ${msg.nodes} Knoten` : "") +
+        `, ${msg.sta} WLAN-Client(s), längste Loop ${msg.loop} µs` + (msg.rssi ? `, RSSI ${msg.rssi} dBm` : "");
+      $("tx-live").textContent = `Browser: ${s.frames} USB-Writes/s, ${s.dropped} verworfen`;
+      s.frames = 0; s.dropped = 0; s.bytes = 0;
+      break;
+    }
+    default:
+      log(msg.msg ?? JSON.stringify(msg));
+  }
+}
+
+gwBtn.addEventListener("click", async () => {
+  if (gateway.connected) { await gateway.close(); return; }
+  setStatus($("gw-status"), "verbinde…");
+  try { await gateway.connect(); } catch (err) {
+    setStatus($("gw-status"), err.name === "NotFoundError" ? "kein Port gewählt" : err.message, err.name !== "NotFoundError");
+  }
+});
+
+$("poll-btn").addEventListener("click", () => { gateway.send(packet(CMD.POLL), true); log("ArtPoll gesendet"); });
+
+$("wifi-btn").addEventListener("click", () => {
+  const form = $("wifi-form");
+  form.hidden = !form.hidden;
+  if (!form.hidden && gwInfo) {
+    $("wifi-mode").value = gwInfo.mode;
+    $("wifi-ssid").value = gwInfo.ssid;
+    $("wifi-ch").value = gwInfo.mode === "ap" ? gwInfo.ch : 6;
+  }
+});
+
+$("wifi-save").addEventListener("click", () => {
+  const cfg = { mode: $("wifi-mode").value, ssid: $("wifi-ssid").value.trim(), pass: $("wifi-pass").value,
+                channel: parseInt($("wifi-ch").value, 10) || 6 };
+  if (!cfg.ssid || cfg.ssid.length > 32) { setStatus($("gw-status"), "SSID: 1–32 Zeichen", true); return; }
+  if (cfg.pass && (cfg.pass.length < 8 || cfg.pass.length > 63)) { setStatus($("gw-status"), "Passwort: leer oder 8–63 Zeichen", true); return; }
+  gateway.send(wifiPacket(cfg), true);
+  $("wifi-pass").value = "";
+  $("wifi-form").hidden = true;
+  log(`WLAN-Einstellungen gesendet (${cfg.mode}, „${cfg.ssid}“), C3 startet neu`);
+});
+
+// ---- firmware update (hosted version only) ----
+let fwLatest = null;
+
+function updateFirmwareButton() {
+  const btn = $("fw-btn");
+  if (!fwLatest) { btn.hidden = true; return; }
+  btn.hidden = false;
+  const current = gwInfo && gateway.connected ? reportedVersion(gwInfo) : null;
+  const outdated = current !== null && current < fwLatest.version;
+  btn.textContent = outdated ? `Firmware-Update v${current} → v${fwLatest.version}` : `Firmware v${fwLatest.version} flashen…`;
+  btn.classList.toggle("active", outdated);
+  btn.title = "Schreibt die Gateway-Firmware per USB auf den C3. WLAN-Einstellungen bleiben erhalten.";
+}
+
+$("fw-btn").addEventListener("click", async () => {
+  if (!fwLatest || !confirm(`Firmware v${fwLatest.version} auf den ESP32-C3 schreiben?\nDauert ~20 s, WLAN-Einstellungen bleiben erhalten.`)) return;
+  const btn = $("fw-btn"), bar = $("fw-progress");
+  btn.disabled = true;
+  bar.hidden = false;
+  bar.value = 0;
+  setStatus($("gw-status"), "Firmware wird geschrieben – USB nicht trennen");
+  try {
+    await flashFirmware({ gateway, manifest: fwLatest, log, progress: (p) => { bar.value = p; } });
+    setStatus($("gw-status"), `Firmware v${fwLatest.version} geschrieben`);
+  } catch (err) {
+    setStatus($("gw-status"), "Flashen fehlgeschlagen: " + (err.message || err), true);
+    log("Flashen fehlgeschlagen: " + (err.message || err));
+  } finally {
+    btn.disabled = false;
+    bar.hidden = true;
+  }
+});
+
+// ---- the app itself as a file on the C3 (started by dist/c3_loader.html) ----
+async function storeApp(bytes, source) {
+  const bar = $("fw-progress");
+  bar.hidden = false;
+  bar.value = 0;
+  $("app-upload").disabled = true;
+  setStatus($("gw-status"), "App wird auf den C3 geschrieben…");
+  try {
+    const t0 = performance.now();
+    const size = await uploadFile(gateway, "app.html", bytes, (p) => { bar.value = p; });
+    const s = ((performance.now() - t0) / 1000).toFixed(1);
+    setStatus($("gw-status"), `App gespeichert (${(size / 1024).toFixed(0)} KB in ${s} s)`);
+    log(`App auf C3 gespeichert: ${source}, ${size} Bytes, ${s} s`);
+  } catch (err) {
+    setStatus($("gw-status"), "Speichern fehlgeschlagen: " + err.message, true);
+  } finally {
+    bar.hidden = true;
+    $("app-upload").disabled = !gateway.connected;
+  }
+}
+
+$("app-upload").addEventListener("click", async () => {
+  // Hosted version: the single-file build sits next to the page. From a file
+  // (file://) the page can't read itself: pick dist/c3_sender.html instead.
+  try {
+    const resp = await fetch(new URL("c3_sender.html", document.baseURI), { cache: "no-cache" });
+    if (resp.ok) {
+      const old = await fileInfo(gateway, "app.html").catch(() => -1);
+      if (!confirm(`App (${location.host}) auf den C3 schreiben?` + (old >= 0 ? ` Ersetzt die gespeicherte (${(old / 1024).toFixed(0)} KB).` : ""))) return;
+      await storeApp(new Uint8Array(await resp.arrayBuffer()), "online-Version");
+      return;
+    }
+  } catch { /* file:// or offline */ }
+  $("app-file").click();
+});
+
+$("app-file").addEventListener("change", async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = "";
+  if (file) await storeApp(new Uint8Array(await file.arrayBuffer()), file.name);
+});
+
+$("add-device").addEventListener("click", () => devices.add());
+
+// White/black once a second on every enabled device, independent of audio.
+$("test-btn").addEventListener("click", () => {
+  const btn = $("test-btn");
+  if (testTimer !== null) {
+    clearInterval(testTimer);
+    testTimer = null;
+    btn.textContent = "Testblitz";
+    btn.classList.remove("active");
+    devices.push(0, 0, 0, 0, true);
+    return;
+  }
+  let on = false;
+  const flash = () => { on = !on; const v = on ? 255 : 0; devices.push(v, v, v, v, true); };
+  btn.textContent = "Testblitz stoppen";
+  btn.classList.add("active");
+  flash();
+  testTimer = setInterval(flash, TEST_PERIOD_MS);
+});
+
+// ---------------------------------------------------------------------------
+
+async function init() {
+  if (!Gateway.supported) {
+    gwBtn.disabled = true;
+    setStatus($("gw-status"), "Dieser Browser kann kein Web Serial: Chrome oder Edge am Desktop verwenden" +
+      (window.isSecureContext ? "" : " (und die Seite per https, localhost oder als Datei öffnen)"), true);
+  }
+  devices.render();
+  updateInputFields();
+  // Hosted version: installable app (offline via service worker) + firmware updates.
+  if (flashAvailable() && "serviceWorker" in navigator && document.querySelector('link[rel="manifest"]')) {
+    navigator.serviceWorker.register("sw.js").catch((err) => log("Service Worker: " + err.message));
+  }
+  latestFirmware().then((m) => { fwLatest = m; updateFirmwareButton(); });
+  requestAnimationFrame(frame);
+  const wanted = store.get("calc", "flash-decay");
+  await openCalc(allNames().includes(wanted) ? wanted : allNames()[0]);
+  // Plug and play: a port this page was allowed before connects without the
+  // picker -- now, and whenever the C3 is plugged in (or re-enumerates after
+  // a restart) while the page is open.
+  if (Gateway.supported) {
+    navigator.serial.addEventListener("connect", (ev) => {
+      if (!gateway.connected && !gateway.hold) setTimeout(() => gateway.connect({ port: ev.target }).catch((err) => log("Auto-Verbinden: " + err.message)), 300);
+    });
+    if (await gateway.knownPort()) gateway.connect({ pick: false }).catch(() => {});
+  }
+}
+
+init();

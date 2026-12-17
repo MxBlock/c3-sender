@@ -1,0 +1,110 @@
+// End-to-end test of the browser app with a simulated C3 (mock Web Serial).
+//   npm i puppeteer-core   (once, in any folder on NODE_PATH)
+//   CHROME=/path/to/chrome node tests/browser.test.mjs [url]
+// Default url: dist/c3_sender.html opened as a file.
+import puppeteer from "puppeteer-core";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import assert from "node:assert/strict";
+
+const url = process.argv[2] || pathToFileURL(fileURLToPath(new URL("../dist/c3_sender.html", import.meta.url))).href;
+const browser = await puppeteer.launch({
+  executablePath: process.env.CHROME || "/usr/bin/google-chrome",
+  args: ["--no-sandbox", "--autoplay-policy=no-user-gesture-required"],
+});
+const page = await browser.newPage();
+const errors = [];
+page.on("pageerror", (e) => errors.push(e.message + " | " + (e.stack || "").split("\n").slice(0, 4).join(" ; ")));
+page.on("console", (m) => { if (m.type() === "error" && !m.text().includes("404")) errors.push(m.text()); });
+
+await page.evaluateOnNewDocument(() => {
+  const enc = new TextEncoder();
+  let emit;
+  window.__written = [];
+  const port = {
+    readable: new ReadableStream({ start(c) { emit = (s) => c.enqueue(enc.encode(s)); } }),
+    writable: new WritableStream({ write(chunk) { window.__written.push(...chunk); } }),
+    open: async () => {}, close: async () => {}, setSignals: async (s) => { window.__signals = s; },
+    getInfo: () => ({ usbVendorId: 0x303a }), addEventListener() {},
+  };
+  const serial = new EventTarget();
+  serial.requestPort = async () => port;
+  serial.getPorts = async () => [];
+  Object.defineProperty(navigator, "serial", { value: serial });
+  window.__emit = (s) => emit(s);
+});
+
+await page.goto(url);
+await page.waitForSelector("#calc-select option");
+await page.click("#gw-btn");
+await page.waitForFunction(() => document.querySelector("#gw-btn").classList.contains("active"));
+await page.evaluate(() => {
+  window.__emit('{"t":"hello","fw":"c3-artnet-gw 1","mode":"ap","ssid":"ART-NET","ch":6,"ip":"192.168.4.1","wifi":true}\n');
+  window.__emit('{"t":"node","ip":"192.168.4.2","name":"ESP-EEFD59","uni":0}\n');
+  window.__emit('ESP-ROM:esp32c3 boot noise\n');
+});
+await page.waitForFunction(() => document.querySelector("#gw-info").textContent.includes("ART-NET"));
+const nodesText = await page.$eval("#nodes", (el) => el.textContent);
+assert.ok(nodesText.includes("ESP-EEFD59 @ 192.168.4.2"), "node list shows the discovered node");
+assert.equal(await page.$('#devices input[list="node-list"]'), null, "target 'all' hides the IP field");
+
+await page.select("#input-select", "test");
+await page.evaluate(() => { window.__written.length = 0; });
+await page.click("#start-btn");
+await new Promise((r) => setTimeout(r, 3000));
+await page.evaluate(() => window.__emit('{"t":"gw","in":99,"out":99,"err":0,"bad":0,"loop":180,"sta":2,"rssi":0,"heap":200000}\n'));
+await new Promise((r) => setTimeout(r, 200));
+const result = await page.evaluate(() => ({
+  bytes: window.__written.slice(), signals: window.__signals,
+  status: document.querySelector("#input-status").textContent,
+  calc: document.querySelector("#calc-status").textContent,
+  live: document.querySelector("#gw-live").textContent,
+  tx: document.querySelector("#tx-live").textContent,
+}));
+
+// COBS frames -> packets
+function cobsDecode(buf) {
+  const out = [];
+  for (let r = 0; r < buf.length;) {
+    const code = buf[r++];
+    for (let i = 1; i < code; i++) out.push(buf[r++]);
+    if (code < 0xff && r < buf.length) out.push(0);
+  }
+  return out;
+}
+const packets = [];
+let cur = [];
+for (const b of result.bytes) { if (b === 0) { packets.push(cobsDecode(cur)); cur = []; } else cur.push(b); }
+const dmx = packets.filter((p) => p[0] === 1);
+for (const p of packets) assert.equal(p.slice(0, -1).reduce((a, b) => a ^ b, 0), p[p.length - 1], "checksum");
+const lit = dmx.filter((p) => Math.max(...p.slice(7 + 18 + 2, 7 + 18 + 5)) > 0);
+const first = dmx[0];
+console.log({
+  status: result.status, calc: result.calc, signals: result.signals,
+  packets: packets.length, dmxPackets: dmx.length, perSecond: (dmx.length / 3).toFixed(0), withLight: lit.length,
+  ip: first && first.slice(1, 5).join("."), universe: first && (first[5] | (first[6] << 8)), dataLen: first && first.length - 8,
+  ch19to23: lit[0] && lit[0].slice(7 + 18, 7 + 23), live: result.live, tx: result.tx, errors,
+});
+assert.ok(dmx.length > 60, "at least ~25 packets/s");
+assert.equal(first.slice(1, 5).join("."), "0.0.0.0", "default target: all nodes (C3 fans out)");
+assert.equal(first.length - 8, 24, "short packet: CH1..23 -> 24 bytes (even)");
+assert.ok(lit.length > 0, "the test signal lights the strobe");
+assert.equal(lit[0][7 + 18], 255, "mode channel = 255");
+assert.equal(errors.length, 0, "no page errors");
+// switch the strobe to a fixed IP: picks the discovered node from the list
+await page.select("#devices select", "ip");
+await page.type('#devices input[list="node-list"]', "192.168.4.2");
+await page.$eval('#devices input[list="node-list"]', (el) => el.dispatchEvent(new Event("change")));
+await page.evaluate(() => { window.__written.length = 0; });
+await new Promise((r) => setTimeout(r, 500));
+const fixed = await page.evaluate(() => window.__written.slice());
+let cur2 = [], ips = new Set();
+for (const b of fixed) { if (b === 0) { const p = cobsDecode2(cur2); if (p[0] === 1) ips.add(p.slice(1, 5).join(".")); cur2 = []; } else cur2.push(b); }
+function cobsDecode2(buf) { return cobsDecode(buf); }
+console.log("fixed-IP targets:", [...ips]);
+assert.deepEqual([...ips], ["192.168.4.2"]);
+await page.evaluate(() => window.__emit('{"t":"gone","ip":"192.168.4.2"}\n'));
+await new Promise((r) => setTimeout(r, 100));
+assert.ok(!(await page.$eval("#nodes", (el) => el.textContent)).includes("192.168.4.2"), "gone removes the node");
+assert.equal(errors.length, 0, "no page errors");
+await browser.close();
+console.log("OK");

@@ -1,0 +1,114 @@
+# c3_sender: live-light im Browser, ESP32-C3 als Art-Net-Gateway
+
+```
+Audio (Tab/Mic/Datei) ─► live-light-Engine (Browser, 10-ms-Hops) ─► Web Serial (USB) ─► ESP32-C3 ─► WLAN/Art-Net unicast ─► Knoten
+                                                                        ◄─ JSON-Zeilen ◄─  ◄─ ArtPollReply + Stats ◄─
+```
+
+Basis: `MxBlock/live-light` @ `9847886` (18.11.2026). `engine.js`, `calc.js`, `lib.js`, `chart.js`, `analyzer-worklet.js` und `calcs/*.js` sind unverändert übernommen. `audio.js` lädt das Worklet nur als `data:`-URL. Der Python-Server fällt weg.
+
+## Dateien
+
+| Pfad | Zweck |
+|---|---|
+| `dist/c3_sender.html` | **Die App als eine Datei.** Doppelklick in Chrome/Edge reicht (offline, ohne Firmware-Update) |
+| `dist/c3_loader.html` | **Test: App aus dem C3.** Loader lädt `app.html` aus dem Flash des C3 per USB und startet sie (Firmware ab v3) |
+| `dist/site/` | Gehostete Version (GitHub Pages): PWA, Service Worker, Firmware-Update im Browser |
+| `web/` | Quellcode (Module). Alternativ per http(s)/localhost ausliefern |
+| `web/js/gateway.js` | Web Serial, COBS-Framing, Schreiben ohne Warteschlange (neuester Frame gewinnt) |
+| `web/js/devices.js` | Art-Net-Geräte: IP, Universe, Start-CH, Layout, Wiederholung, Farbreihenfolge |
+| `firmware/c3_artnet_gateway/` | Arduino-Sketch für den ESP32-C3 Super Mini |
+| `web/js/flash.js`, `web/vendor/esptool.js` | Firmware-Update per Web Serial (esptool-js 0.7.1, Apache-2.0) |
+| `tools/build.mjs` | `node tools/build.mjs` erzeugt `generated.js` und `dist/` neu (nur Node, keine Pakete) |
+| `tools/build_firmware.sh` | Firmware → `firmware/build/*.bin` (arduino-cli), Grundlage für den Browser-Flasher |
+| `.github/workflows/pages.yml` | `git push` → Firmware + App bauen → GitHub Pages |
+| `tests/browser.test.mjs` | E2E-Test mit simuliertem C3 (Mock-Serial, Testsignal) |
+| `tests/site.test.mjs` | Gehostete Version: installierbar, offline, Update-Angebot, esptool-js lädt |
+
+## Inbetriebnahme
+
+1. **Firmware**: Arduino IDE, Board „ESP32C3 Dev Module“, *USB CDC On Boot: Enabled*. Optional `secrets.h` aus `secrets.example.h` anlegen (gleiche SSID/Passwort wie in der `secrets.h` der Knoten). Flashen.
+2. **Knoten**: Im Station-Modus (Standard) verbinden sie sich mit dem C3-AP „ART-NET“. Die v3-Firmware aus live-light beantwortet ArtPoll. Die ältere v2 aus `code/artnet-dmx-esp8266` antwortet nicht darauf, dann die IP von Hand eintragen.
+3. **Browser**: `dist/c3_sender.html` öffnen, auf **Verbinden** klicken und den C3 wählen (USB-VID 0x303A). Die Knoten erscheinen nach ArtPoll, das erste Gerät ohne IP übernimmt den ersten Knoten.
+4. Audioquelle wählen und Start drücken. Mit dem **Testblitz** lässt sich die Kette ohne Audio prüfen.
+
+WLAN-Modus (AP oder Station), SSID, Passwort und Kanal lassen sich im Browser über **WLAN…** ändern. Der C3 speichert sie im NVS und startet neu.
+
+## Gehostete Version: installieren und aktualisieren
+
+| Schritt | Ablauf |
+|---|---|
+| Installieren | Seite in Chrome/Edge öffnen und in der Adressleiste auf **Installieren** klicken. Danach Icon in der Taskleiste, die App startet offline aus dem Cache |
+| App-Update | `git push`, die Action baut und veröffentlicht. Der Service Worker lädt zuerst aus dem Netz, also gilt beim nächsten Start die neue Version |
+| Firmware-Update | `FW_VERSION` im Sketch erhöhen und pushen. Die App sieht im `hello` die ältere Version und zeigt **Firmware-Update vX → vY**. Ein Klick genügt, BOOT-Taste ist nicht nötig, WLAN-Einstellungen (NVS) bleiben erhalten |
+| Erstes Flashen | Auch ein leerer C3 lässt sich mit **Firmware… flashen** bespielen |
+
+Geflasht werden 4 Dateien an ihre Adressen (`0x0`, `0x8000`, `0xe000`, `0x10000`) und nicht ein Merged-Image. Das würde den NVS bei `0x9000` mitlöschen.
+
+## App im C3 (Test)
+
+1. Firmware v3 flashen (LittleFS liegt auf der `spiffs`-Partition der Arduino-Standardtabelle, 1,375 MB).
+2. `c3_sender.html` öffnen, verbinden, **App auf C3 speichern…** klicken und `dist/c3_sender.html` wählen. In der gehosteten Version wird die Datei automatisch geholt.
+3. Ab dann reicht `c3_loader.html`. Ist der Port schon freigegeben, lädt sie die App beim Öffnen bzw. Einstecken ohne Klick, ersetzt sich durch sie, und die App verbindet sich selbst.
+
+Grenze: Die Loader-Datei selbst muss irgendwo liegen (Desktop, Lesezeichen). Der C3 kann sie nicht als Laufwerk anbieten, der S3 könnte das (MSC).
+
+## Audioquellen (Windows)
+
+| Quelle | Dialog | Wofür |
+|---|---|---|
+| Browser-Tab | öffnet bei „Chrome-Tab“, Tab-Audio vorausgewählt: Tab anklicken, Teilen | YouTube, Spotify Web usw. |
+| Ganzer Bildschirm + Systemaudio | öffnet bei „Gesamter Bildschirm“, Systemaudio vorausgewählt | Desktop-Apps |
+| Audio-Eingang (Loopback) | einmal freigeben, danach kein Dialog | Stereomix bzw. später der S3 als USB-Audiogerät (Weg B) |
+
+Den Auswahldialog von `getDisplayMedia` verlangt Chrome bei jeder Aufnahme, keine Seite kann ihn überspringen [Sicher].
+
+## Ziel pro Gerät
+
+| Ziel | Was der C3 macht | Wann |
+|---|---|---|
+| **Alle Knoten** (Standard) | dasselbe ArtDmx per Unicast an jeden gefundenen Knoten | ein Signal für alle |
+| Feste IP | nur an diesen Knoten | dedizierte Steuerung, später eigenes Signal pro Gerät |
+| Broadcast | ein Paket an x.x.x.255 | Notlösung: kein ACK/Retry, niedrigste Basisrate, Zustellung erst beim DTIM, sobald ein Client schläft [Sicher] |
+
+Warum nicht einfach Broadcast: Unicast an 2–5 Knoten kostet ein paar Pakete mehr Airtime, ist aber bestätigt und wird wiederholt. Genau deshalb ist live-light damals von Broadcast auf Unicast umgestiegen.
+Jeder Knoten übernimmt nur sein eigenes Universe. Geräte mit unterschiedlicher Kanalbelegung trennt man deshalb über das Universe (Strobe U0, WS2812 U1), nicht über die IP. Neue Knoten findet der C3 automatisch: Er schickt ~1,5 s nach dem WLAN-Beitritt ein ArtPoll, sonst alle 5 s.
+
+Die App verbindet sich automatisch, sobald der C3 eingesteckt wird. Voraussetzung: Die Seite ist offen und der Port wurde einmal freigegeben. Zu „App öffnet sich beim Einstecken“ siehe `docs/Machbarkeit_AutoOpen.pdf`.
+
+## Serielles Protokoll
+
+| Richtung | Format |
+|---|---|
+| Browser → C3 | COBS-Frame + `0x00`; dekodiert `cmd · body · xor` |
+| `0x01` DMX | `ip[4] universe(u16 LE) data[n]` → C3 sendet ArtDmx (Sequenznummer pro IP+Universe). `0.0.0.0` = alle per ArtPoll gefundenen Knoten (Multi-Unicast), `255.255.255.255` = WLAN-Broadcast |
+| `0x02` POLL | ArtPoll-Broadcast (zusätzlich automatisch alle 5 s) |
+| `0x03` WIFI | `mode(0=AP,1=STA) kanal ssid\0 pass\0` → NVS, Neustart |
+| `0x04` HELLO | C3 antwortet mit `{"t":"hello",…}` |
+| `0x05` FREAD `name\0` | Datei aus LittleFS als `fbegin` / `fdata` (Base64, 768 B) / `fend` |
+| `0x06`–`0x08` FWBEGIN/FWDATA/FWEND | Datei schreiben, je Chunk (512 B) ein `fack` mit dem Offset, erst `name.tmp`, dann umbenennen |
+| `0x09` FINFO `name\0` | `{"t":"finfo","size"}`, −1 = fehlt |
+| C3 → Browser | eine JSON-Zeile pro Nachricht: `hello`, `node`, `gone` (Knoten 16 s ohne ArtPollReply), `stats` (weitergeleitete Knoten-Stats von UDP 6455), `gw` (1/s), `log` |
+
+Der Browser rendert die DMX-Daten selbst. Der C3 macht nur den Art-Net-Rahmen. Neue Geräte oder Layouts brauchen deshalb kein Reflash.
+
+## Latenz / Rate (Abschätzung, nicht gemessen)
+
+| Stufe | live-light (Python) | c3_sender |
+|---|---|---|
+| Audio → Hop | ~10–20 ms Capture + 10 ms Hop [Wahrscheinlich] | gleich |
+| Browser → Funk | WebSocket → Python → UDP, ~1 ms | Web Serial → USB FS → C3, ~1–2 ms [Wahrscheinlich] |
+| Funkstrecke | Laptop-Hotspot: Karte wechselt zwischen Hotspot und eigenem WLAN, Lücken von 100–300 ms | eigenes Radio im C3, Laptop-WLAN unbeteiligt [Wahrscheinlich ~1–3 ms] |
+| Knoten → DMX | ~3 ms (64 Slots) | gleich |
+| Datenrate USB | – | 100 Hz × 2 Geräte × ~40 B ≈ 8 KB/s, USB FS schafft ≫ 100 KB/s [Sicher] |
+
+Fazit: Die serielle Brücke kostet etwa 1–2 ms. Sie entkoppelt aber das Licht vom Laptop-WLAN, und das war die eigentliche Ursache für das Stottern. Der Engpass bleibt die Funkstrecke. Achte im Live-Status auf `Sendefehler` (TX-Queue des C3 voll) und `längste Lücke` (Knoten).
+
+## Offene Punkte / Risiken
+
+- **Nicht auf Hardware getestet.** Getestet sind: die Firmware kompiliert (Core 2.0.9, `-Wall` ohne Warnungen), COBS ist zwischen JS und C gegengeprüft (auch die Grenzfälle mit 254/255 Bytes), und der E2E-Test im Headless-Chrome läuft mit Mock-Serial (≈85 DMX-Pakete/s, CH19 = 255, Checksummen ok). Mit Core 3.x ist die Firmware [Wahrscheinlich] kompatibel, aber nicht kompiliert.
+- Beim Öffnen des Ports setzt die App DTR=1, RTS=0. So sollte der C3 nicht resetten [Wahrscheinlich]. Falls er es doch tut: Der AP startet in ~1 s neu, und die Knoten verbinden sich nach ein paar Sekunden wieder.
+- Super-Mini-Antenne: `TX_POWER` steht auf 8,5 dBm (üblicher Fix gegen Verbindungsabbrüche). Bei großer Distanz erhöhen.
+- Nur der **synchrone Modus** (alle Geräte gleiche Farbe), wie in live-light. Der „eigenes Signal pro Gerät“-Modus der Fallstudie fehlt noch: Dafür müsste die Berechnung z. B. `devices: { name: {rgb} }` zurückgeben.
+- Der Strobe-Kanal bleibt 0 (wie in live-light). Nur der Testblitz setzt ihn.
+- Web Serial gibt es nur in Chromium am Desktop. Direktes Art-Net aus dem Browser geht nicht, weil Webseiten kein UDP haben (Direct Sockets nur für Isolated Web Apps) [Wahrscheinlich].
