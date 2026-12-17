@@ -498,7 +498,7 @@ function onGatewayMessage(msg) {
       const s = gateway.stats;
       $("gw-live").textContent = `C3: ${msg.in} Pakete/s von USB, ${msg.out} Art-Net/s gesendet` +
         (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
-        (msg.nonode ? `, ${msg.nonode} verworfen (noch kein Knoten gefunden)` : "") +
+        (msg.nonode ? `, ${msg.nonode} per Broadcast (kein Knoten antwortet auf ArtPoll)` : "") +
         (msg.nodes != null ? `, ${msg.nodes} Knoten` : "") +
         `, ${msg.sta} WLAN-Client(s), längste Loop ${msg.loop} µs` + (msg.rssi ? `, RSSI ${msg.rssi} dBm` : "");
       $("tx-live").textContent = `Browser: ${s.frames} USB-Writes/s, ${s.dropped} verworfen`;

@@ -55,7 +55,7 @@
 #endif
 
 // ================= config =================
-#define FW_VERSION 3                   // bump on every release: the web app offers the update when it sees an older one
+#define FW_VERSION 4                   // bump on every release: the web app offers the update when it sees an older one
 const uint8_t  LED_PIN       = 8;      // Super Mini blue LED, active low
 const uint8_t  DEFAULT_CH    = 6;
 const uint16_t ARTNET_PORT   = 6454;
@@ -153,7 +153,11 @@ void sendArtDmxTo(IPAddress ip, uint16_t universe, const uint8_t* data, uint16_t
 
 void sendArtDmx(const uint8_t* ip4, uint16_t universe, const uint8_t* data, uint16_t n) {
   if (!(ip4[0] | ip4[1] | ip4[2] | ip4[3])) {    // 0.0.0.0: every known node
-    if (!nNodes) { st.noNode++; return; }
+    if (!nNodes) {                               // nobody answered ArtPoll (yet): broadcast so the light
+      st.noNode++;                               // still works; unicast resumes once a node replies
+      sendArtDmxTo(subnetBroadcast(), universe, data, n);
+      return;
+    }
     for (uint8_t i = 0; i < nNodes; i++) sendArtDmxTo(IPAddress(nodes[i].ip), universe, data, n);
   } else if ((ip4[0] & ip4[1] & ip4[2] & ip4[3]) == 255) {
     sendArtDmxTo(subnetBroadcast(), universe, data, n);
