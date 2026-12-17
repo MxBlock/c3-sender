@@ -27,6 +27,7 @@
 const BAND_LO = 31.25, N_BANDS = 9;
 const BPM_MIN = 60, BPM_MAX = 200;
 const ACF_N = 400, ACF_EVERY = 25;
+const AUTO_SPREAD = 1.3, AUTO_BIAS = -0.3;
 
 export const params = {
   hardness: {
@@ -115,7 +116,7 @@ export function create({ lib, hopMs }) {
   const onset = lib.onset();
   const loudness = lib.normalizer();
   const loudAvg = lib.smoother();
-  let flash = 0, gate = 0;
+  let flash = 0, flashSm = 0, gate = 0;
   let bassLvl = 0, bassPeak = 0;
 
   // --- headroom ------------------------------------------------------------------
@@ -173,9 +174,12 @@ export function create({ lib, hopMs }) {
       const k = decay(60000 * p.sessionMem * lerp(0.05, 1, warm * warm) / (1 + 9 * novelSm));
       hSess = hAuto + (hSess - hAuto) * k;
     }
-    const h = Math.max(-1, Math.min(1, p.hardness + p.auto * hStable));
+    // Calibration from Max' first test (knob needed: lofi -0.65, AC/DC -0.45,
+    // hard techno +0.3): auto was too hard on average and too narrow -> shift
+    // down and stretch.
+    const h = Math.max(-1, Math.min(1, p.hardness + p.auto * (AUTO_SPREAD * hStable + AUTO_BIAS)));
     const t = (h + 1) / 2;
-    const speed = Math.pow(4, -h);
+    const speed = Math.pow(4, -h);                          // flash decay
 
     // ===== body: log-bands ==================================================
     const kW = decay(1500 * lerp(1.5, 0.5, t));             // harder: faster contrast window
@@ -183,8 +187,10 @@ export function create({ lib, hopMs }) {
     hi = s > hi ? s : s + (hi - s) * kW;
     const c = clamp01((s - lo) / Math.max(hi - lo, 0.08));
     const v = Math.pow(lerp(s, c, lerp(0.6, 1, t)), 1.8 * Math.pow(1.4, h));
-    const att = 0.12 * beat * speed / 5.6;
-    const rel = 0.25 * beat * speed;
+    // rise/fall as shares of a beat; soft end much slower than before
+    // ("lofi: attack too fast" even at -0.65)
+    const att = beat * Math.exp(lerp(Math.log(0.6), Math.log(0.06), t)) / 5.6;
+    const rel = beat * Math.exp(lerp(Math.log(0.7), Math.log(0.18), t));
     y1 = v > y1 ? v + (y1 - v) * decay(att) : v + (y1 - v) * decay(rel);
     y2 = y1 > y2 ? y1 + (y2 - y1) * decay(att) : y1;
 
@@ -201,11 +207,15 @@ export function create({ lib, hopMs }) {
     const fGamma = lerp(3.4, 1, level);
     const fHalf = Math.max(200 * speed * Math.pow(2, 1 - 2 * level), 1);
     flash = Math.max(Math.pow(trig, fGamma), flash * decay(fHalf));
+    // below the hard end the flash is rounded (attack), so it reads as a
+    // pulse, not a strobe ("AC/DC: flashes too much, strobe-like")
+    flashSm = flash > flashSm ? flash + (flashSm - flash) * decay(lerp(70, 0, smoothstep((t - 0.4) / 0.5))) : flash;
 
     // ===== mix: soft = body, hard = flash ====================================
     const mixT = clamp01(t + 0.5 * p.balance);
-    const wb = lerp(1, 0.55, mixT), wf = lerp(0.3, 1, mixT);
-    const b = y2 * wb, f = flash * wf;
+    // flashes only take over in the upper half (mid = mostly body, little flash)
+    const wb = lerp(1, 0.55, mixT), wf = lerp(0.12, 1, smoothstep((mixT - 0.25) / 0.65));
+    const b = y2 * wb, f = flashSm * wf;
     let light = b + f - b * f;
 
     // ===== headroom: 0.9, 1.0 only for accents ==============================
