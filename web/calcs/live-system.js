@@ -116,7 +116,7 @@ export function create({ lib, hopMs }) {
   const onset = lib.onset();
   const loudness = lib.normalizer();
   const loudAvg = lib.smoother();
-  let flash = 0, flashSm = 0, gate = 0;
+  let flash = 0, flashSm = 0, gate = 0, riseRef = 6, sinceKick = 1e9;
   let bassLvl = 0, bassPeak = 0;
 
   // --- headroom ------------------------------------------------------------------
@@ -182,7 +182,7 @@ export function create({ lib, hopMs }) {
     const speed = Math.pow(4, -h);                          // flash decay
 
     // ===== body: log-bands ==================================================
-    const kW = decay(1500 * lerp(1.5, 0.5, t));             // harder: faster contrast window
+    const kW = decay(1500);                                  // fixed: a faster window made hard music jittery
     lo = s < lo ? s : s + (lo - s) * kW;
     hi = s > hi ? s : s + (hi - s) * kW;
     const c = clamp01((s - lo) / Math.max(hi - lo, 0.08));
@@ -199,10 +199,24 @@ export function create({ lib, hopMs }) {
     bassLvl = low + (bassLvl - low) * decay(800);
     bassPeak = Math.max(bassLvl, bassPeak * decay(60000));
     const bassThere = bassPeak > 0 ? clamp01((bassLvl / bassPeak - 0.15) / 0.35) : 0;
-    const kickNow = low > 1.3 * bassLvl ? 1 : 0;              // bass clearly above its own level
-    gate = Math.max(kickNow, gate * decay(40));
-    const wGate = p.kickFocus * bassThere * smoothstep((t - 0.5) / 0.4);
-    const trig = hit * lerp(1, gate, wGate);
+    // Kick = a jump of the bass octaves (dB per hop) that is large compared
+    // with the recent jumps, and not sooner than 0.45 beat after the last
+    // one. The refractory time locks the flashes to the beat grid; rumble and
+    // off-beat bass wobble cannot fire in between ("hard techno just goes
+    // crazy without any connection").
+    riseRef = Math.max(rise, riseRef * decay(2000));
+    sinceKick += hopMs;
+    let kick = 0;
+    if (rise > 2.5 && rise > 0.45 * riseRef && sinceKick > 0.45 * beat) {
+      kick = clamp01(rise / riseRef);
+      sinceKick = 0;
+    }
+    gate = Math.max(kick ? 1 : 0, gate * decay(40));
+    const wGate = p.kickFocus * bassThere * smoothstep((t - 0.45) / 0.4);
+    // hard + bass: the kick itself triggers (height from the kick, at least
+    // 0.8, so every beat is a clear hit); otherwise onsets, gated
+    const kickHit = kick ? Math.max(0.8, kick) : 0;
+    const trig = lerp(hit * lerp(1, gate, wGate), kickHit, wGate);
     const level = loudAvg(loudness(frame.rms), 4000);
     const fGamma = lerp(3.4, 1, level);
     const fHalf = Math.max(200 * speed * Math.pow(2, 1 - 2 * level), 1);
