@@ -19,7 +19,8 @@
 //
 //   h_auto  = 2 * (0.3 tempo + 0.25 pulse + 0.25 bass + 0.2 loud) - 1        in -1..1
 //   h_sess  = slow memory of h_auto; h_auto may deviate only +-hold from it
-//   h       = clip(Hardness + Auto * h_stable)            t = (h + 1) / 2
+//   h       = clip(Hardness + Auto * (1.9 h_stable - 0.6))  lofi ~-0.5, rock ~0, hard techno ~+0.5
+//   response runs on 2h (t = h + 0.5), so the knob has room beyond the music
 //   body    = Srise( lerp(s, contrast(s), k(t)) ^ (punch * 1.4^h) )
 //   flash   = level flash of (onset gated by kick), decay * 4^-h
 //   light   = limit( wb(t) body  (+)  wf(t) flash )      (+) = screen: a + b - ab
@@ -27,15 +28,20 @@
 const BAND_LO = 31.25, N_BANDS = 9;
 const BPM_MIN = 60, BPM_MAX = 200;
 const ACF_N = 400, ACF_EVERY = 25;
-const AUTO_SPREAD = 1.3, AUTO_BIAS = -0.3;
+// Hardness axis: the knob range -1..1, with the typical music at -0.5 (lofi),
+// 0 (rock / AC/DC), +0.5 (hard techno), so there is room both ways. Fitted to
+// Max' second test (auto 1.0: knob lofi -1.0, AC/DC -0.2, hard techno +0.75
+// on the previous scale). The response runs on 2*h, i.e. h = +-0.5 is what
+// +-1 was before, and +-1 goes beyond (extrapolated, with safety limits).
+const AUTO_SPREAD = 1.9, AUTO_BIAS = -0.6;
 
 export const params = {
   hardness: {
     label: "Hardness", value: 0, min: -1, max: 1, step: 0.05,
-    hint: "Your offset on top of the automatic hardness. -1 = soft and smooth, +1 = hard and snappy.",
+    hint: "Your offset on top of the automatic hardness. Typical music lands at -0.5 (lofi), 0 (rock), +0.5 (hard techno); the rest is room.",
   },
   auto: {
-    label: "Auto (music)", value: 0.8, min: 0, max: 1, step: 0.05,
+    label: "Auto (music)", value: 1, min: 0, max: 1, step: 0.05,
     hint: "How much the music itself sets hardness (tempo, density, bass, loudness). 0 = only the knob above.",
   },
   sessionHold: {
@@ -178,19 +184,21 @@ export function create({ lib, hopMs }) {
     // hard techno +0.3): auto was too hard on average and too narrow -> shift
     // down and stretch.
     const h = Math.max(-1, Math.min(1, p.hardness + p.auto * (AUTO_SPREAD * hStable + AUTO_BIAS)));
-    const t = (h + 1) / 2;
-    const speed = Math.pow(4, -h);                          // flash decay
+    const hr = 2 * h;                                        // response hardness, -2..2
+    const tr = h + 0.5;                                      // -0.5..1.5 (extrapolates)
+    const t = clamp01(tr);                                   // for weights and blends
+    const speed = Math.pow(4, -hr);                          // flash decay
 
     // ===== body: log-bands ==================================================
     const kW = decay(1500);                                  // fixed: a faster window made hard music jittery
     lo = s < lo ? s : s + (lo - s) * kW;
     hi = s > hi ? s : s + (hi - s) * kW;
     const c = clamp01((s - lo) / Math.max(hi - lo, 0.08));
-    const v = Math.pow(lerp(s, c, lerp(0.6, 1, t)), 1.8 * Math.pow(1.4, h));
+    const v = Math.pow(lerp(s, c, lerp(0.6, 1, t)), 1.8 * Math.pow(1.4, hr));
     // rise/fall as shares of a beat; soft end much slower than before
     // ("lofi: attack too fast" even at -0.65)
-    const att = beat * Math.exp(lerp(Math.log(0.6), Math.log(0.06), t)) / 5.6;
-    const rel = beat * Math.exp(lerp(Math.log(0.7), Math.log(0.18), t));
+    const att = beat * Math.exp(lerp(Math.log(0.6), Math.log(0.06), tr)) / 5.6;
+    const rel = Math.max(30, beat * Math.exp(lerp(Math.log(0.7), Math.log(0.18), tr)));
     y1 = v > y1 ? v + (y1 - v) * decay(att) : v + (y1 - v) * decay(rel);
     y2 = y1 > y2 ? y1 + (y2 - y1) * decay(att) : y1;
 
@@ -219,7 +227,7 @@ export function create({ lib, hopMs }) {
     const trig = lerp(hit * lerp(1, gate, wGate), kickHit, wGate);
     const level = loudAvg(loudness(frame.rms), 4000);
     const fGamma = lerp(3.4, 1, level);
-    const fHalf = Math.max(200 * speed * Math.pow(2, 1 - 2 * level), 1);
+    const fHalf = Math.max(200 * speed * Math.pow(2, 1 - 2 * level), 25);
     flash = Math.max(Math.pow(trig, fGamma), flash * decay(fHalf));
     // below the hard end the flash is rounded (attack), so it reads as a
     // pulse, not a strobe ("AC/DC: flashes too much, strobe-like")
@@ -250,7 +258,7 @@ export function create({ lib, hopMs }) {
       plots: {
         body: b,
         flash: f,
-        hardness: t,
+        hardness: (h + 1) / 2,
         "auto (now)": (hAuto + 1) / 2,
         session: (hSess + 1) / 2,
         "bpm / 200": bpm / 200,
