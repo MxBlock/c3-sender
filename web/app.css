@@ -117,3 +117,12 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
 .fw-badge.ok { border-color: var(--on); color: #7ad77a; }
 .fw-badge.old { border-color: #b07a00; color: #f0b54a; }
 .fw-badge.bad { border-color: var(--error); color: var(--error); }
+
+/* comparison */
+.compare-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 10px 0 12px; }
+.compare-slot { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; padding: 8px; border: 1px solid var(--gridline); border-radius: 8px; border-top: 3px solid var(--slot-color, #888); }
+.compare-slot select { grid-column: 1 / -1; width: 100%; }
+.compare-lamp { width: 64px; height: 64px; border-radius: 50%; background: #000; border: 1px solid var(--gridline); transition: none; }
+.compare-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.compare-meta .value { font-variant-numeric: tabular-nums; font-size: 1.2em; }
+.compare-meta .error { color: #e06c5a; font-size: 0.85em; overflow-wrap: anywhere; }

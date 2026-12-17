@@ -125,6 +125,15 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
 .fw-badge.old { border-color: #b07a00; color: #f0b54a; }
 .fw-badge.bad { border-color: var(--error); color: var(--error); }
 
+/* comparison */
+.compare-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 10px 0 12px; }
+.compare-slot { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; padding: 8px; border: 1px solid var(--gridline); border-radius: 8px; border-top: 3px solid var(--slot-color, #888); }
+.compare-slot select { grid-column: 1 / -1; width: 100%; }
+.compare-lamp { width: 64px; height: 64px; border-radius: 50%; background: #000; border: 1px solid var(--gridline); transition: none; }
+.compare-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.compare-meta .value { font-variant-numeric: tabular-nums; font-size: 1.2em; }
+.compare-meta .error { color: #e06c5a; font-size: 0.85em; overflow-wrap: anywhere; }
+
 </style>
 <meta name="theme-color" content="#0d0d0d">
 </head>
@@ -205,6 +214,16 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
     </div>
   </div>
 
+  <div class="panel" id="compare-panel">
+    <div class="row">
+      <h2>4. Vergleich</h2>
+      <span class="hint">Bis zu 4 Berechnungen laufen parallel auf demselben Audio, jede mit ihren gespeicherten Parametern. Nur Anzeige, an die Geräte geht weiter die Berechnung unten. Mit &bdquo;Letzte 8&nbsp;s loopen&ldquo; vergleichst du dieselbe Stelle immer wieder.</span>
+    </div>
+    <div class="compare-slots" id="compare-slots"></div>
+    <div class="chart-wrap" id="compare-chart"></div>
+    <p class="chart-caption">Lichtkurven aller Vergleichs-Slots, gleiche Zeitachse wie oben.</p>
+  </div>
+
   <div class="panel calc-panel">
     <div class="calc-editor">
       <div class="row">
@@ -266,7 +285,7 @@ const BUILTIN_CALCS = {
  "rave": "// Flash on every onset, then fade out. The fade speed follows the averaged\n// loudness of the passage: loud passages fade faster, quiet ones slower.\n// Quiet passages are also pushed down by a gamma curve, so weak onsets vanish\n// instead of flickering. The fade runs after the gamma curve, so \"Decay\" is\n// the half-life you actually see.\n//\n// Rave version (hardtechno, hardstyle, hardcore): while a kick/bass is\n// running, the flash follows the kick instead of all onsets, so off-beat\n// hi-hats, claps and leads do not flash in between. In breakdowns without\n// bass it falls back to all onsets (melody, vocals, risers).\n// In this music \"bass is there\" and \"the mix is dense\" go together, so the\n// bass presence alone decides; no separate density measure needed.\n//\n// v2: the kick only GATES the onsets, it no longer replaces them. The flash\n// height still comes from the onset (which peaks at every kick anyway); the\n// kick only decides whether an onset may pass. v1 used the kick height itself,\n// which a first kick after silence (bass rising from 0) normalised to 1, so\n// every later kick showed as ~0.5 and was crushed further by gamma.\n\nconst BASS_LO = 30, BASS_HI = 150; // Hz, kick + bassline\nconst BASS_ATTACK_MS = 150;        // bass hit = bass rising above its last ~150 ms\nconst BASS_LEVEL_MS = 1000;        // smoothing for \"is there bass at all\"\nconst PROFILE_MS = 60000;          // half-life of the bass \"loud-part level\" (peak hold)\nconst GATE_HOLD_MS = 40;           // gate stays open this long after a kick (onset/kick timing jitter)\n\nexport const params = {\n  decay: {\n    label: \"Decay\", value: 200, min: 0, max: 1000, step: 10, unit: \"ms\",\n    hint: \"Visible half-life of the fade at medium averaged loudness. Loud passages fade up to 2x faster, quiet ones hold up to 2x longer.\",\n  },\n  energyAvg: {\n    label: \"Energy averaging\", value: 4000, min: 0, max: 8000, step: 250, unit: \"ms\",\n    hint: \"How slowly the loudness average (which drives fade speed and gamma) follows the music. Larger = steadier, a single loud hit barely moves it.\",\n  },\n  gamma: {\n    label: \"Gamma (quiet passages)\", value: 3.4, min: 1, max: 5, step: 0.1,\n    hint: \"flash ^ gamma. Slides from 1 (loud: linear, full spread) up to this value (quiet: weak onsets crushed).\",\n  },\n  bassFocus: {\n    label: \"Kick focus\", value: 0.8, min: 0, max: 1, step: 0.05,\n    hint: \"How hard onsets between kicks are suppressed while bass is running. 0 = all onsets (original), 1 = only onsets on a kick.\",\n  },\n  gateThr: {\n    label: \"Kick threshold\", value: 0.3, min: 0.05, max: 0.9, step: 0.05,\n    hint: \"Kick value (see plot) above which the gate opens fully. Lower = more onsets pass.\",\n  },\n  hue: { label: \"Hue\", value: 280, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib }) {\n  const clamp01 = x => Math.min(1, Math.max(0, x));\n\n  const onset = lib.onset();         // 0..1, spikes when the spectrum suddenly grows\n  const loudness = lib.normalizer(); // rms relative to its own recent peak, 0..1\n  const average = lib.smoother();\n  const bassAvg = lib.smoother();\n  const bassHitNorm = lib.normalizer();\n  let light = 0;                     // already gamma-corrected (output space)\n  const gateHold = lib.follower(GATE_HOLD_MS);\n  let bassLvl = 0, bassPeak = 0;     // own smoothing from 0: a first transient cannot set the peak\n\n  return (frame, p) => {\n    const hit = onset(frame.mag);\n    const energy = loudness(frame.rms);\n\n    // Slow loudness average drives both gamma and fade speed.\n    const level = average(energy, Math.max(p.energyAvg, 1));\n    const gamma = lib.lerp(p.gamma, 1, level);\n\n    // Half-life factor 2x .. 1x .. 0.5x for level 0 .. 0.5 .. 1.\n    // Clamp to 1 ms so Decay = 0 means \"instant off\" instead of 0/0.\n    const halfLife = Math.max(p.decay * Math.pow(2, 1 - 2 * level), 1);\n\n    // -- kick: bass rising above its recent level -----------------------------\n    const bass = frame.band(BASS_LO, BASS_HI);\n    const kick = bassHitNorm(Math.max(0, bass - bassAvg(bass, BASS_ATTACK_MS)));\n\n    // -- is bass running? level relative to its loud-part level ---------------\n    bassLvl = bass + (bassLvl - bass) * lib.decay(BASS_LEVEL_MS);\n    bassPeak = Math.max(bassLvl, bassPeak * lib.decay(PROFILE_MS));\n    const bassThere = bassPeak > 0 ? clamp01((bassLvl / bassPeak - 0.15) / 0.35) : 0; // 0 below -16 dB, 1 from -6 dB\n\n    // -- gate: onsets pass on a kick, are damped between kicks ---------------\n    const gate = gateHold(clamp01(kick / Math.max(p.gateThr, 1e-3)));\n    const kickWeight = p.bassFocus * bassThere;\n    const trigger = hit * lib.lerp(1, gate, kickWeight);\n\n    light = Math.max(Math.pow(trigger, gamma), light * lib.decay(halfLife));\n\n    return {\n      light,\n      hue: p.hue,\n      plots: { onset: hit, kick, gate, \"bass there\": bassThere, \"energy avg\": level, trigger },\n    };\n  };\n}\n",
  "spectrum-color": "// Color from the spectrum: bass drives red, mids drive green, treble drives\n// blue. Shows how to return a direct { rgb } instead of brightness + hue.\n\nexport const params = {\n  lowMid:   { label: \"Bass / mid split\", value: 250, min: 60, max: 1000, step: 10, unit: \"Hz\" },\n  midHigh:  { label: \"Mid / treble split\", value: 2500, min: 500, max: 8000, step: 50, unit: \"Hz\" },\n  release:  { label: \"Release\", value: 120, min: 0, max: 1000, step: 10, unit: \"ms\" },\n  contrast: { label: \"Contrast\", value: 2, min: 0.5, max: 4, step: 0.1, hint: \"Exponent on each channel: higher = only the peaks light up.\" },\n};\n\nexport function create({ lib }) {\n  const channels = [0, 1, 2].map(() => ({ gain: lib.normalizer(8000), envelope: lib.follower() }));\n\n  return (frame, p) => {\n    const edges = [30, p.lowMid, p.midHigh, 12000];\n    const rgb = channels.map((c, i) => {\n      const level = c.gain(frame.band(edges[i], edges[i + 1]));\n      return Math.pow(c.envelope(level, p.release), p.contrast);\n    });\n    return { rgb, plots: { bass: rgb[0], mid: rgb[1], treble: rgb[2] } };\n  };\n}\n"
 };
-const APP_BUILD = {"date":"2026-12-17","hash":"9b35b2f"};
+const APP_BUILD = {"date":"2026-12-17","hash":"fad59b0"};
 
 return { WORKLET_SRC, BUILTIN_CALCS, APP_BUILD };
 })();
@@ -1290,6 +1309,11 @@ class Engine {
     this.looping = false; // true: stop recording, cycle through the window instead
     this.loopPos = 0;     // frames since `head` while looping
 
+    // Comparison: extra calculations that run on the same frames as the main
+    // one, only for display (they never reach the devices). Each entry:
+    // { def, values, runner, light, r, g, b } with per-slot Float32Arrays.
+    this.compare = [];
+
     this.def = null;      // compiled calculation (see calc.js)
     this.values = {};
     this.runner = null;
@@ -1337,6 +1361,7 @@ class Engine {
       this.rms.fill(0);
       this.octs.fill(0);
       this.replay();
+      this.replayCompare();
     }
   }
 
@@ -1359,6 +1384,40 @@ class Engine {
   setValues(values) {
     this.values = values;
     return this.replay();
+  }
+
+  // Replaces the comparison set: [{ def, values }] (null entries = empty slot).
+  // Returns one error (or null) per entry, from running it over the window.
+  setCompare(list) {
+    this.compare = list.map((c) => c && {
+      def: c.def, values: c.values, runner: null,
+      light: new Float32Array(this.size), r: new Float32Array(this.size),
+      g: new Float32Array(this.size), b: new Float32Array(this.size),
+    });
+    return this.replayCompare();
+  }
+
+  replayCompare() {
+    const first = this.hops - this.size;
+    const errors = this.compare.map((c) => {
+      if (!c) return null;
+      c.runner = new CalcRunner(c.def, this.context(), c.values);
+      c.light.fill(0); c.r.fill(0); c.g.fill(0); c.b.fill(0);
+      for (let k = 0; k < this.size; k++) this.runCompare(c, (this.head + k) % this.size, first + k);
+      return c.runner.error;
+    });
+    this.version++;
+    return errors;
+  }
+
+  runCompare(c, slot, hopIndex) {
+    const frame = this.frame;
+    frame.mag = this.mags.subarray(slot * this.nBins, (slot + 1) * this.nBins);
+    frame.rms = this.rms[slot];
+    frame.octaves = this.octs.subarray(slot * N_OCTAVES, (slot + 1) * N_OCTAVES);
+    frame.time = (hopIndex * this.hopMs) / 1000;
+    const out = c.runner.step(frame);
+    c.light[slot] = out.light; c.r[slot] = out.r; c.g[slot] = out.g; c.b[slot] = out.b;
   }
 
   // Fresh instance of the calculation, run over the whole window.
@@ -1418,6 +1477,7 @@ class Engine {
       else this.octs.fill(0, slot * N_OCTAVES, (slot + 1) * N_OCTAVES);
       this.head = (slot + 1) % this.size;
       if (this.runner) this.run(slot, this.hops);
+      for (const c of this.compare) if (c) this.runCompare(c, slot, this.hops);
       this.hops++;
     }
     this.version++;
@@ -2262,10 +2322,12 @@ function frame() {
     spectrum.draw();
     signals.draw();
     lightChart.draw();
+    compareChart.draw();
   } else {
     if (spectrum.stale) spectrum.draw();
     if (signals.stale) signals.draw();
     if (lightChart.stale) lightChart.draw();
+    if (compareChart.stale) compareChart.draw();
   }
   const css = `rgb(${Math.round(light.r * 255)},${Math.round(light.g * 255)},${Math.round(light.b * 255)})`;
   if (css !== lastSwatch) {
@@ -2273,6 +2335,7 @@ function frame() {
     swatch.style.background = css;
     lightValue.textContent = Math.max(light.r, light.g, light.b).toFixed(2);
   }
+  drawCompareLamps();
   requestAnimationFrame(frame);
 }
 
@@ -2282,6 +2345,113 @@ function toggleFullscreen() {
 }
 $("fullscreen-btn").addEventListener("click", toggleFullscreen);
 swatch.addEventListener("dblclick", toggleFullscreen);
+
+// ---------------------------------------------------------------------------
+// Comparison: up to 4 calculations side by side on the same frames
+// ---------------------------------------------------------------------------
+
+const COMPARE_SLOTS = 4;
+let compareTimer = null;
+const scheduleCompareRefresh = () => { clearTimeout(compareTimer); compareTimer = setTimeout(refreshCompare, 150); };
+const COMPARE_COLORS = ["#e8b04b", "#5aa9e6", "#7bc47f", "#d97fc4"];
+const compareNames = () => {
+  const names = store.get("compare.slots", []);
+  return Array.from({ length: COMPARE_SLOTS }, (_, i) => names[i] || "");
+};
+const compareEls = [];
+let compareSeq = 0;
+
+function buildCompareSlots() {
+  const box = $("compare-slots");
+  box.replaceChildren();
+  compareEls.length = 0;
+  compareNames().forEach((name, i) => {
+    const slot = document.createElement("div");
+    slot.className = "compare-slot";
+    slot.style.setProperty("--slot-color", COMPARE_COLORS[i]);
+    const select = document.createElement("select");
+    select.add(new Option("— leer —", ""));
+    for (const n of allNames()) select.add(new Option(n + (n in BUILTIN_CALCS ? "" : " (eigene)"), n));
+    select.value = allNames().includes(name) ? name : "";
+    select.addEventListener("change", () => {
+      const names = compareNames();
+      names[i] = select.value;
+      store.set("compare.slots", names);
+      refreshCompare();
+    });
+    const lamp = document.createElement("div");
+    lamp.className = "compare-lamp";
+    lamp.title = "Simulierte Leuchte";
+    const meta = document.createElement("div");
+    meta.className = "compare-meta";
+    const value = document.createElement("span");
+    value.className = "value";
+    value.textContent = "–";
+    const use = document.createElement("button");
+    use.type = "button";
+    use.className = "btn";
+    use.textContent = "Übernehmen";
+    use.title = "Diese Berechnung unten öffnen und an die Geräte schicken";
+    use.addEventListener("click", () => select.value && openCalc(select.value));
+    const err = document.createElement("span");
+    err.className = "error";
+    meta.append(value, use, err);
+    slot.append(select, lamp, meta);
+    box.appendChild(slot);
+    compareEls.push({ select, lamp, value, err, css: "" });
+  });
+}
+
+// Compiles every chosen slot with its stored code + stored parameters and
+// hands the set to the engine. Called on slot change and whenever the
+// main calculation's code or parameters were saved.
+async function refreshCompare() {
+  const seq = ++compareSeq;
+  const names = compareNames();
+  const defs = await Promise.all(names.map(async (name) => {
+    if (!name || !allNames().includes(name)) return null;
+    try {
+      const def = await compileCalc(storedCode(name));
+      return { def, values: resolveValues(def.params, store.get("params." + name, {})) };
+    } catch (err) {
+      return { error: err };
+    }
+  }));
+  if (seq !== compareSeq) return;
+  const errors = engine.setCompare(defs.map((d) => (d && d.def ? d : null)));
+  defs.forEach((d, i) => {
+    const e = (d && d.error) || errors[i];
+    compareEls[i].err.textContent = e ? errorText(e) : "";
+  });
+}
+
+const compareChart = createTimeChart($("compare-chart"), () => {
+  if (!hasData() || !engine.compare.some(Boolean)) return null;
+  const names = compareNames();
+  const series = [];
+  engine.compare.forEach((c, i) => c && series.push({ label: names[i], data: c.light, color: COMPARE_COLORS[i], width: 1.8 }));
+  return { size: engine.size, start: engine.head, hopMs: HOP_MS, series, playhead: playhead() };
+}, { height: 140 });
+
+function drawCompareLamps() {
+  const now = engine.current;
+  engine.compare.forEach((c, i) => {
+    const el = compareEls[i];
+    if (!el) return;
+    let css = "#000", text = "–";
+    if (c && hasData()) {
+      const r = Math.round(c.r[now] * 255), g = Math.round(c.g[now] * 255), b = Math.round(c.b[now] * 255);
+      css = `rgb(${r},${g},${b})`;
+      text = c.light[now].toFixed(2);
+      // glow around the lamp, like light on a wall
+      el.lamp.style.boxShadow = `0 0 ${8 + 28 * c.light[now]}px ${2 + 10 * c.light[now]}px rgba(${r},${g},${b},${0.25 + 0.5 * c.light[now]})`;
+    } else {
+      el.lamp.style.boxShadow = "none";
+    }
+    if (css !== el.css) { el.css = css; el.lamp.style.background = css; }
+    if (el.value.textContent !== text) el.value.textContent = text;
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Calculations: editor, parameters, stored in the browser
@@ -2322,6 +2492,7 @@ function renderParams(def, values) {
       const next = { ...engine.values, [p.key]: v };
       store.set("params." + calc.name, next);
       reportRuntime(engine.setValues(next));
+      if (compareNames().includes(calc.name)) scheduleCompareRefresh();
     };
     const addHint = () => {
       if (!p.hint) return;
@@ -2403,6 +2574,7 @@ function saveCode() {
   else store.set("code." + calc.name, code);
   calc.savedCode = code;
   updateResetButton();
+  if (compareNames().includes(calc.name)) refreshCompare();
   if (!calcStatus.classList.contains("error")) setStatus(calcStatus, "läuft · gespeichert");
 }
 
@@ -2424,6 +2596,7 @@ async function openCalc(name) {
 }
 
 function fillCalcSelect() {
+  if (compareEls.length && compareEls[0].select.options.length !== allNames().length + 1) { buildCompareSlots(); refreshCompare(); }
   calcSelect.replaceChildren(...allNames().map((n) => new Option(n + (n in BUILTIN_CALCS ? "" : " (eigene)"), n)));
   calcSelect.value = calc.name;
 }
@@ -2760,7 +2933,9 @@ async function init() {
   latestFirmware().then((m) => { fwLatest = m; updateFirmwareButton(); });
   requestAnimationFrame(frame);
   const wanted = store.get("calc", "flash-decay");
+  buildCompareSlots();
   await openCalc(allNames().includes(wanted) ? wanted : allNames()[0]);
+  refreshCompare();
   // Plug and play: a port this page was allowed before connects without the
   // picker -- now, and whenever the C3 is plugged in (or re-enumerates after
   // a restart) while the page is open.

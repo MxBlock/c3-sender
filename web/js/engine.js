@@ -41,6 +41,11 @@ export class Engine {
     this.looping = false; // true: stop recording, cycle through the window instead
     this.loopPos = 0;     // frames since `head` while looping
 
+    // Comparison: extra calculations that run on the same frames as the main
+    // one, only for display (they never reach the devices). Each entry:
+    // { def, values, runner, light, r, g, b } with per-slot Float32Arrays.
+    this.compare = [];
+
     this.def = null;      // compiled calculation (see calc.js)
     this.values = {};
     this.runner = null;
@@ -88,6 +93,7 @@ export class Engine {
       this.rms.fill(0);
       this.octs.fill(0);
       this.replay();
+      this.replayCompare();
     }
   }
 
@@ -110,6 +116,40 @@ export class Engine {
   setValues(values) {
     this.values = values;
     return this.replay();
+  }
+
+  // Replaces the comparison set: [{ def, values }] (null entries = empty slot).
+  // Returns one error (or null) per entry, from running it over the window.
+  setCompare(list) {
+    this.compare = list.map((c) => c && {
+      def: c.def, values: c.values, runner: null,
+      light: new Float32Array(this.size), r: new Float32Array(this.size),
+      g: new Float32Array(this.size), b: new Float32Array(this.size),
+    });
+    return this.replayCompare();
+  }
+
+  replayCompare() {
+    const first = this.hops - this.size;
+    const errors = this.compare.map((c) => {
+      if (!c) return null;
+      c.runner = new CalcRunner(c.def, this.context(), c.values);
+      c.light.fill(0); c.r.fill(0); c.g.fill(0); c.b.fill(0);
+      for (let k = 0; k < this.size; k++) this.runCompare(c, (this.head + k) % this.size, first + k);
+      return c.runner.error;
+    });
+    this.version++;
+    return errors;
+  }
+
+  runCompare(c, slot, hopIndex) {
+    const frame = this.frame;
+    frame.mag = this.mags.subarray(slot * this.nBins, (slot + 1) * this.nBins);
+    frame.rms = this.rms[slot];
+    frame.octaves = this.octs.subarray(slot * N_OCTAVES, (slot + 1) * N_OCTAVES);
+    frame.time = (hopIndex * this.hopMs) / 1000;
+    const out = c.runner.step(frame);
+    c.light[slot] = out.light; c.r[slot] = out.r; c.g[slot] = out.g; c.b[slot] = out.b;
   }
 
   // Fresh instance of the calculation, run over the whole window.
@@ -169,6 +209,7 @@ export class Engine {
       else this.octs.fill(0, slot * N_OCTAVES, (slot + 1) * N_OCTAVES);
       this.head = (slot + 1) % this.size;
       if (this.runner) this.run(slot, this.hops);
+      for (const c of this.compare) if (c) this.runCompare(c, slot, this.hops);
       this.hops++;
     }
     this.version++;

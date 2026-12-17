@@ -193,10 +193,12 @@ function frame() {
     spectrum.draw();
     signals.draw();
     lightChart.draw();
+    compareChart.draw();
   } else {
     if (spectrum.stale) spectrum.draw();
     if (signals.stale) signals.draw();
     if (lightChart.stale) lightChart.draw();
+    if (compareChart.stale) compareChart.draw();
   }
   const css = `rgb(${Math.round(light.r * 255)},${Math.round(light.g * 255)},${Math.round(light.b * 255)})`;
   if (css !== lastSwatch) {
@@ -204,6 +206,7 @@ function frame() {
     swatch.style.background = css;
     lightValue.textContent = Math.max(light.r, light.g, light.b).toFixed(2);
   }
+  drawCompareLamps();
   requestAnimationFrame(frame);
 }
 
@@ -213,6 +216,113 @@ function toggleFullscreen() {
 }
 $("fullscreen-btn").addEventListener("click", toggleFullscreen);
 swatch.addEventListener("dblclick", toggleFullscreen);
+
+// ---------------------------------------------------------------------------
+// Comparison: up to 4 calculations side by side on the same frames
+// ---------------------------------------------------------------------------
+
+const COMPARE_SLOTS = 4;
+let compareTimer = null;
+const scheduleCompareRefresh = () => { clearTimeout(compareTimer); compareTimer = setTimeout(refreshCompare, 150); };
+const COMPARE_COLORS = ["#e8b04b", "#5aa9e6", "#7bc47f", "#d97fc4"];
+const compareNames = () => {
+  const names = store.get("compare.slots", []);
+  return Array.from({ length: COMPARE_SLOTS }, (_, i) => names[i] || "");
+};
+const compareEls = [];
+let compareSeq = 0;
+
+function buildCompareSlots() {
+  const box = $("compare-slots");
+  box.replaceChildren();
+  compareEls.length = 0;
+  compareNames().forEach((name, i) => {
+    const slot = document.createElement("div");
+    slot.className = "compare-slot";
+    slot.style.setProperty("--slot-color", COMPARE_COLORS[i]);
+    const select = document.createElement("select");
+    select.add(new Option("— leer —", ""));
+    for (const n of allNames()) select.add(new Option(n + (n in BUILTIN_CALCS ? "" : " (eigene)"), n));
+    select.value = allNames().includes(name) ? name : "";
+    select.addEventListener("change", () => {
+      const names = compareNames();
+      names[i] = select.value;
+      store.set("compare.slots", names);
+      refreshCompare();
+    });
+    const lamp = document.createElement("div");
+    lamp.className = "compare-lamp";
+    lamp.title = "Simulierte Leuchte";
+    const meta = document.createElement("div");
+    meta.className = "compare-meta";
+    const value = document.createElement("span");
+    value.className = "value";
+    value.textContent = "–";
+    const use = document.createElement("button");
+    use.type = "button";
+    use.className = "btn";
+    use.textContent = "Übernehmen";
+    use.title = "Diese Berechnung unten öffnen und an die Geräte schicken";
+    use.addEventListener("click", () => select.value && openCalc(select.value));
+    const err = document.createElement("span");
+    err.className = "error";
+    meta.append(value, use, err);
+    slot.append(select, lamp, meta);
+    box.appendChild(slot);
+    compareEls.push({ select, lamp, value, err, css: "" });
+  });
+}
+
+// Compiles every chosen slot with its stored code + stored parameters and
+// hands the set to the engine. Called on slot change and whenever the
+// main calculation's code or parameters were saved.
+async function refreshCompare() {
+  const seq = ++compareSeq;
+  const names = compareNames();
+  const defs = await Promise.all(names.map(async (name) => {
+    if (!name || !allNames().includes(name)) return null;
+    try {
+      const def = await compileCalc(storedCode(name));
+      return { def, values: resolveValues(def.params, store.get("params." + name, {})) };
+    } catch (err) {
+      return { error: err };
+    }
+  }));
+  if (seq !== compareSeq) return;
+  const errors = engine.setCompare(defs.map((d) => (d && d.def ? d : null)));
+  defs.forEach((d, i) => {
+    const e = (d && d.error) || errors[i];
+    compareEls[i].err.textContent = e ? errorText(e) : "";
+  });
+}
+
+const compareChart = createTimeChart($("compare-chart"), () => {
+  if (!hasData() || !engine.compare.some(Boolean)) return null;
+  const names = compareNames();
+  const series = [];
+  engine.compare.forEach((c, i) => c && series.push({ label: names[i], data: c.light, color: COMPARE_COLORS[i], width: 1.8 }));
+  return { size: engine.size, start: engine.head, hopMs: HOP_MS, series, playhead: playhead() };
+}, { height: 140 });
+
+function drawCompareLamps() {
+  const now = engine.current;
+  engine.compare.forEach((c, i) => {
+    const el = compareEls[i];
+    if (!el) return;
+    let css = "#000", text = "–";
+    if (c && hasData()) {
+      const r = Math.round(c.r[now] * 255), g = Math.round(c.g[now] * 255), b = Math.round(c.b[now] * 255);
+      css = `rgb(${r},${g},${b})`;
+      text = c.light[now].toFixed(2);
+      // glow around the lamp, like light on a wall
+      el.lamp.style.boxShadow = `0 0 ${8 + 28 * c.light[now]}px ${2 + 10 * c.light[now]}px rgba(${r},${g},${b},${0.25 + 0.5 * c.light[now]})`;
+    } else {
+      el.lamp.style.boxShadow = "none";
+    }
+    if (css !== el.css) { el.css = css; el.lamp.style.background = css; }
+    if (el.value.textContent !== text) el.value.textContent = text;
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Calculations: editor, parameters, stored in the browser
@@ -253,6 +363,7 @@ function renderParams(def, values) {
       const next = { ...engine.values, [p.key]: v };
       store.set("params." + calc.name, next);
       reportRuntime(engine.setValues(next));
+      if (compareNames().includes(calc.name)) scheduleCompareRefresh();
     };
     const addHint = () => {
       if (!p.hint) return;
@@ -334,6 +445,7 @@ function saveCode() {
   else store.set("code." + calc.name, code);
   calc.savedCode = code;
   updateResetButton();
+  if (compareNames().includes(calc.name)) refreshCompare();
   if (!calcStatus.classList.contains("error")) setStatus(calcStatus, "läuft · gespeichert");
 }
 
@@ -355,6 +467,7 @@ async function openCalc(name) {
 }
 
 function fillCalcSelect() {
+  if (compareEls.length && compareEls[0].select.options.length !== allNames().length + 1) { buildCompareSlots(); refreshCompare(); }
   calcSelect.replaceChildren(...allNames().map((n) => new Option(n + (n in BUILTIN_CALCS ? "" : " (eigene)"), n)));
   calcSelect.value = calc.name;
 }
@@ -691,7 +804,9 @@ async function init() {
   latestFirmware().then((m) => { fwLatest = m; updateFirmwareButton(); });
   requestAnimationFrame(frame);
   const wanted = store.get("calc", "flash-decay");
+  buildCompareSlots();
   await openCalc(allNames().includes(wanted) ? wanted : allNames()[0]);
+  refreshCompare();
   // Plug and play: a port this page was allowed before connects without the
   // picker -- now, and whenever the C3 is plugged in (or re-enumerates after
   // a restart) while the page is open.
