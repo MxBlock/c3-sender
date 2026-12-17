@@ -9,7 +9,8 @@
 //
 // Each device further: universe, base channel, layout (consecutive DMX
 // channels: r, g, b, strobe or a constant), repeat (layout repeated n times,
-// e.g. 25 WS2812 pixels "r,g,b" x 25) and color order. All devices get the
+// e.g. 25 WS2812 pixels "r,g,b" x 25), color order and gamma (per device,
+// applied to r, g, b only: out = 255 * (in / 255) ^ gamma; 1 = linear). All devices get the
 // same color (synchronous mode). The rendering mirrors live-light's
 // livelight/outputs/artnet.py, it just runs here instead of in Python.
 //
@@ -69,13 +70,17 @@ export function compile(dev) {
   for (let k = 0; k < repeat; k++) layout.forEach((role, i) => slots.push([base - 1 + k * layout.length + i, role]));
   const order = ORDERS.includes(dev.order) ? dev.order : "rgb";
   const where = target === "all" ? "alle Knoten" : target === "broadcast" ? "Broadcast" : dev.ip;
-  return { ip, universe: dev.universe | 0, data: new Uint8Array(length), slots, order, target,
+  const gamma = Number.isFinite(+dev.gamma) && +dev.gamma > 0 ? Math.min(4, Math.max(0.2, +dev.gamma)) : 1;
+  const lut = new Uint8Array(256);
+  for (let v = 0; v < 256; v++) lut[v] = Math.round(255 * Math.pow(v / 255, gamma));
+  return { ip, universe: dev.universe | 0, data: new Uint8Array(length), slots, order, target, lut,
            broadcast: target === "broadcast" || ip[3] === 255, where, channels: `CH${base}–${used}` };
 }
 
 // One frame {r, g, b, strobe} (0..255) into the device's DMX data.
 export function render(c, frame) {
-  const src = { r: frame[c.order[0]], g: frame[c.order[1]], b: frame[c.order[2]], strobe: frame.strobe };
+  const lut = c.lut;
+  const src = { r: lut[frame[c.order[0]]], g: lut[frame[c.order[1]]], b: lut[frame[c.order[2]]], strobe: frame.strobe };
   for (const [index, role] of c.slots) c.data[index] = typeof role === "number" ? role : src[role];
   return c.data;
 }
@@ -194,9 +199,9 @@ export class Devices {
       if (type === "select") for (const o of attrs.options) input.add(Array.isArray(o) ? new Option(o[1], o[0]) : new Option(o.toUpperCase(), o));
       else input.type = type;
       for (const [k, v] of Object.entries(attrs)) if (k !== "options") input.setAttribute(k, v);
-      input.value = dev[key];
+      input.value = dev[key] ?? (key === "gamma" ? 1 : "");
       input.addEventListener("change", () => {
-        dev[key] = type === "number" ? parseInt(input.value, 10) || 0 : input.value.trim();
+        dev[key] = type === "number" ? (key === "gamma" ? parseFloat(input.value) || 1 : parseInt(input.value, 10) || 0) : input.value.trim();
         this.changed();
       });
       l.appendChild(input);
@@ -211,6 +216,8 @@ export class Devices {
     field("Layout", "layout", "text", { size: 16, title: "aufeinanderfolgende Kanäle: r, g, b, strobe, mode/on (=255), off (=0), 0..255" });
     field("× Wiederh.", "repeat", "number", { min: 1, max: 512, title: "Layout n-mal hintereinander, z. B. r,g,b × 25 Pixel" });
     field("Farbreihenf.", "order", "select", { options: ORDERS });
+    field("Gamma", "gamma", "number", { min: 0.2, max: 4, step: 0.1, style: "width:4.5em",
+      title: "Helligkeitskurve dieses Geräts: Ausgabe = 255·(Wert/255)^Gamma. 1 = linear (bisher), ~2.2 = typisch für LEDs. Gilt nur für r, g, b." });
 
     const remove = document.createElement("button");
     remove.type = "button";

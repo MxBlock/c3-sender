@@ -287,7 +287,7 @@ const BUILTIN_CALCS = {
  "rave": "// Flash on every onset, then fade out. The fade speed follows the averaged\n// loudness of the passage: loud passages fade faster, quiet ones slower.\n// Quiet passages are also pushed down by a gamma curve, so weak onsets vanish\n// instead of flickering. The fade runs after the gamma curve, so \"Decay\" is\n// the half-life you actually see.\n//\n// Rave version (hardtechno, hardstyle, hardcore): while a kick/bass is\n// running, the flash follows the kick instead of all onsets, so off-beat\n// hi-hats, claps and leads do not flash in between. In breakdowns without\n// bass it falls back to all onsets (melody, vocals, risers).\n// In this music \"bass is there\" and \"the mix is dense\" go together, so the\n// bass presence alone decides; no separate density measure needed.\n//\n// v2: the kick only GATES the onsets, it no longer replaces them. The flash\n// height still comes from the onset (which peaks at every kick anyway); the\n// kick only decides whether an onset may pass. v1 used the kick height itself,\n// which a first kick after silence (bass rising from 0) normalised to 1, so\n// every later kick showed as ~0.5 and was crushed further by gamma.\n\nconst BASS_LO = 30, BASS_HI = 150; // Hz, kick + bassline\nconst BASS_ATTACK_MS = 150;        // bass hit = bass rising above its last ~150 ms\nconst BASS_LEVEL_MS = 1000;        // smoothing for \"is there bass at all\"\nconst PROFILE_MS = 60000;          // half-life of the bass \"loud-part level\" (peak hold)\nconst GATE_HOLD_MS = 40;           // gate stays open this long after a kick (onset/kick timing jitter)\n\nexport const params = {\n  decay: {\n    label: \"Decay\", value: 200, min: 0, max: 1000, step: 10, unit: \"ms\",\n    hint: \"Visible half-life of the fade at medium averaged loudness. Loud passages fade up to 2x faster, quiet ones hold up to 2x longer.\",\n  },\n  energyAvg: {\n    label: \"Energy averaging\", value: 4000, min: 0, max: 8000, step: 250, unit: \"ms\",\n    hint: \"How slowly the loudness average (which drives fade speed and gamma) follows the music. Larger = steadier, a single loud hit barely moves it.\",\n  },\n  gamma: {\n    label: \"Gamma (quiet passages)\", value: 3.4, min: 1, max: 5, step: 0.1,\n    hint: \"flash ^ gamma. Slides from 1 (loud: linear, full spread) up to this value (quiet: weak onsets crushed).\",\n  },\n  bassFocus: {\n    label: \"Kick focus\", value: 0.8, min: 0, max: 1, step: 0.05,\n    hint: \"How hard onsets between kicks are suppressed while bass is running. 0 = all onsets (original), 1 = only onsets on a kick.\",\n  },\n  gateThr: {\n    label: \"Kick threshold\", value: 0.3, min: 0.05, max: 0.9, step: 0.05,\n    hint: \"Kick value (see plot) above which the gate opens fully. Lower = more onsets pass.\",\n  },\n  hue: { label: \"Hue\", value: 280, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib }) {\n  const clamp01 = x => Math.min(1, Math.max(0, x));\n\n  const onset = lib.onset();         // 0..1, spikes when the spectrum suddenly grows\n  const loudness = lib.normalizer(); // rms relative to its own recent peak, 0..1\n  const average = lib.smoother();\n  const bassAvg = lib.smoother();\n  const bassHitNorm = lib.normalizer();\n  let light = 0;                     // already gamma-corrected (output space)\n  const gateHold = lib.follower(GATE_HOLD_MS);\n  let bassLvl = 0, bassPeak = 0;     // own smoothing from 0: a first transient cannot set the peak\n\n  return (frame, p) => {\n    const hit = onset(frame.mag);\n    const energy = loudness(frame.rms);\n\n    // Slow loudness average drives both gamma and fade speed.\n    const level = average(energy, Math.max(p.energyAvg, 1));\n    const gamma = lib.lerp(p.gamma, 1, level);\n\n    // Half-life factor 2x .. 1x .. 0.5x for level 0 .. 0.5 .. 1.\n    // Clamp to 1 ms so Decay = 0 means \"instant off\" instead of 0/0.\n    const halfLife = Math.max(p.decay * Math.pow(2, 1 - 2 * level), 1);\n\n    // -- kick: bass rising above its recent level -----------------------------\n    const bass = frame.band(BASS_LO, BASS_HI);\n    const kick = bassHitNorm(Math.max(0, bass - bassAvg(bass, BASS_ATTACK_MS)));\n\n    // -- is bass running? level relative to its loud-part level ---------------\n    bassLvl = bass + (bassLvl - bass) * lib.decay(BASS_LEVEL_MS);\n    bassPeak = Math.max(bassLvl, bassPeak * lib.decay(PROFILE_MS));\n    const bassThere = bassPeak > 0 ? clamp01((bassLvl / bassPeak - 0.15) / 0.35) : 0; // 0 below -16 dB, 1 from -6 dB\n\n    // -- gate: onsets pass on a kick, are damped between kicks ---------------\n    const gate = gateHold(clamp01(kick / Math.max(p.gateThr, 1e-3)));\n    const kickWeight = p.bassFocus * bassThere;\n    const trigger = hit * lib.lerp(1, gate, kickWeight);\n\n    light = Math.max(Math.pow(trigger, gamma), light * lib.decay(halfLife));\n\n    return {\n      light,\n      hue: p.hue,\n      plots: { onset: hit, kick, gate, \"bass there\": bassThere, \"energy avg\": level, trigger },\n    };\n  };\n}\n",
  "spectrum-color": "// Color from the spectrum: bass drives red, mids drive green, treble drives\n// blue. Shows how to return a direct { rgb } instead of brightness + hue.\n\nexport const params = {\n  lowMid:   { label: \"Bass / mid split\", value: 250, min: 60, max: 1000, step: 10, unit: \"Hz\" },\n  midHigh:  { label: \"Mid / treble split\", value: 2500, min: 500, max: 8000, step: 50, unit: \"Hz\" },\n  release:  { label: \"Release\", value: 120, min: 0, max: 1000, step: 10, unit: \"ms\" },\n  contrast: { label: \"Contrast\", value: 2, min: 0.5, max: 4, step: 0.1, hint: \"Exponent on each channel: higher = only the peaks light up.\" },\n};\n\nexport function create({ lib }) {\n  const channels = [0, 1, 2].map(() => ({ gain: lib.normalizer(8000), envelope: lib.follower() }));\n\n  return (frame, p) => {\n    const edges = [30, p.lowMid, p.midHigh, 12000];\n    const rgb = channels.map((c, i) => {\n      const level = c.gain(frame.band(edges[i], edges[i + 1]));\n      return Math.pow(c.envelope(level, p.release), p.contrast);\n    });\n    return { rgb, plots: { bass: rgb[0], mid: rgb[1], treble: rgb[2] } };\n  };\n}\n"
 };
-const APP_BUILD = {"date":"2026-12-17","hash":"5c05fe2"};
+const APP_BUILD = {"date":"2026-12-17","hash":"cc8da1e"};
 
 return { WORKLET_SRC, BUILTIN_CALCS, APP_BUILD };
 })();
@@ -1732,7 +1732,8 @@ const __devices = (() => {
 //
 // Each device further: universe, base channel, layout (consecutive DMX
 // channels: r, g, b, strobe or a constant), repeat (layout repeated n times,
-// e.g. 25 WS2812 pixels "r,g,b" x 25) and color order. All devices get the
+// e.g. 25 WS2812 pixels "r,g,b" x 25), color order and gamma (per device,
+// applied to r, g, b only: out = 255 * (in / 255) ^ gamma; 1 = linear). All devices get the
 // same color (synchronous mode). The rendering mirrors live-light's
 // livelight/outputs/artnet.py, it just runs here instead of in Python.
 //
@@ -1791,13 +1792,17 @@ function compile(dev) {
   for (let k = 0; k < repeat; k++) layout.forEach((role, i) => slots.push([base - 1 + k * layout.length + i, role]));
   const order = ORDERS.includes(dev.order) ? dev.order : "rgb";
   const where = target === "all" ? "alle Knoten" : target === "broadcast" ? "Broadcast" : dev.ip;
-  return { ip, universe: dev.universe | 0, data: new Uint8Array(length), slots, order, target,
+  const gamma = Number.isFinite(+dev.gamma) && +dev.gamma > 0 ? Math.min(4, Math.max(0.2, +dev.gamma)) : 1;
+  const lut = new Uint8Array(256);
+  for (let v = 0; v < 256; v++) lut[v] = Math.round(255 * Math.pow(v / 255, gamma));
+  return { ip, universe: dev.universe | 0, data: new Uint8Array(length), slots, order, target, lut,
            broadcast: target === "broadcast" || ip[3] === 255, where, channels: `CH${base}–${used}` };
 }
 
 // One frame {r, g, b, strobe} (0..255) into the device's DMX data.
 function render(c, frame) {
-  const src = { r: frame[c.order[0]], g: frame[c.order[1]], b: frame[c.order[2]], strobe: frame.strobe };
+  const lut = c.lut;
+  const src = { r: lut[frame[c.order[0]]], g: lut[frame[c.order[1]]], b: lut[frame[c.order[2]]], strobe: frame.strobe };
   for (const [index, role] of c.slots) c.data[index] = typeof role === "number" ? role : src[role];
   return c.data;
 }
@@ -1916,9 +1921,9 @@ class Devices {
       if (type === "select") for (const o of attrs.options) input.add(Array.isArray(o) ? new Option(o[1], o[0]) : new Option(o.toUpperCase(), o));
       else input.type = type;
       for (const [k, v] of Object.entries(attrs)) if (k !== "options") input.setAttribute(k, v);
-      input.value = dev[key];
+      input.value = dev[key] ?? (key === "gamma" ? 1 : "");
       input.addEventListener("change", () => {
-        dev[key] = type === "number" ? parseInt(input.value, 10) || 0 : input.value.trim();
+        dev[key] = type === "number" ? (key === "gamma" ? parseFloat(input.value) || 1 : parseInt(input.value, 10) || 0) : input.value.trim();
         this.changed();
       });
       l.appendChild(input);
@@ -1933,6 +1938,8 @@ class Devices {
     field("Layout", "layout", "text", { size: 16, title: "aufeinanderfolgende Kanäle: r, g, b, strobe, mode/on (=255), off (=0), 0..255" });
     field("× Wiederh.", "repeat", "number", { min: 1, max: 512, title: "Layout n-mal hintereinander, z. B. r,g,b × 25 Pixel" });
     field("Farbreihenf.", "order", "select", { options: ORDERS });
+    field("Gamma", "gamma", "number", { min: 0.2, max: 4, step: 0.1, style: "width:4.5em",
+      title: "Helligkeitskurve dieses Geräts: Ausgabe = 255·(Wert/255)^Gamma. 1 = linear (bisher), ~2.2 = typisch für LEDs. Gilt nur für r, g, b." });
 
     const remove = document.createElement("button");
     remove.type = "button";
