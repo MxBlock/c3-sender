@@ -62,7 +62,7 @@
 #endif
 
 // ================= config =================
-#define FW_VERSION 6                   // bump on every release: the web app offers the update when it sees an older one
+#define FW_VERSION 7                   // bump on every release: the web app offers the update when it sees an older one
 const uint8_t  LED_PIN       = 8;      // Super Mini blue LED, active low
 const uint8_t  DEFAULT_CH    = 6;
 const uint16_t ARTNET_PORT   = 6454;
@@ -120,12 +120,13 @@ void logMsg(const char* m) {
 }
 
 void sendHello() {
-  char b[220];
+  char b[260];
   IPAddress ip = apMode ? WiFi.softAPIP() : WiFi.localIP();
   snprintf(b, sizeof b,
-    "{\"t\":\"hello\",\"ver\":%d,\"fw\":\"c3-artnet-gw %d (%s)\",\"mode\":\"%s\",\"ssid\":\"%s\",\"ch\":%u,\"ip\":\"%s\",\"wifi\":%s}",
+    "{\"t\":\"hello\",\"ver\":%d,\"fw\":\"c3-artnet-gw %d (%s)\",\"mode\":\"%s\",\"ssid\":\"%s\",\"ch\":%u,\"ip\":\"%s\",\"wifi\":%s,\"defpass\":%s}",
     FW_VERSION, FW_VERSION, __DATE__, apMode ? "ap" : "sta", ssid.c_str(), apMode ? wifiCh : WiFi.channel(), ip.toString().c_str(),
-    (apMode || WiFi.status() == WL_CONNECTED) ? "true" : "false");
+    (apMode || WiFi.status() == WL_CONNECTED) ? "true" : "false",
+    pass == "change-me-too" || pass == "your-wifi-password" ? "true" : "false");  // placeholder: nodes can't join
   sendLine(b);
 }
 

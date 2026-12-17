@@ -479,7 +479,8 @@ function onGatewayMessage(msg) {
       clearTimeout(helloTimer);
       gwInfo = msg;
       $("gw-info").textContent = `${msg.fw} · ${msg.mode === "ap" ? "Access Point" : "Station"} „${msg.ssid}“, Kanal ${msg.ch}, IP ${msg.ip}` +
-        (msg.wifi ? "" : " · WLAN nicht verbunden");
+        (msg.wifi ? "" : " · WLAN nicht verbunden") +
+        (msg.defpass ? " · ⚠ Platzhalter-Passwort: unter „WLAN…“ das Passwort der Knoten eintragen" : "");
       log("Gateway: " + $("gw-info").textContent);
       updateFirmwareButton();
       break;

@@ -65,6 +65,8 @@ Den Auswahldialog von `getDisplayMedia` verlangt Chrome bei jeder Aufnahme, kein
 
 Nach dem Flashen zeigt das Abzeichen neben „Verbinden“ die laufende Firmware („Firmware v3 ✓ aktuell“). Bleibt es bei „keine Antwort“, C3 kurz abziehen und wieder einstecken. Der App-Stand steht klein neben dem Titel.
 
+**WLAN-Passwort:** Die Firmware von GitHub enthält kein echtes Passwort (keine `secrets.h` im öffentlichen Repo), der C3 startet mit dem Platzhalter `change-me-too`. Einmal unter „WLAN…“ das Passwort der Knoten eintragen, es bleibt im NVS und übersteht spätere Updates. Solange der Platzhalter aktiv ist, warnt die Gateway-Zeile.
+
 ## Ziel pro Gerät
 
 | Ziel | Was der C3 macht | Wann |
