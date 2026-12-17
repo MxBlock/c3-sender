@@ -16,8 +16,12 @@
 //   decoded = cmd(1) body(n) xor(1)            xor over cmd+body
 //   0x01 DMX   ip[4] universe(u16 LE) data[..]  -> ArtDmx, sequence numbers per (ip, universe)
 //              ip 0.0.0.0         = every node that answered ArtPoll (multi-unicast, default)
-//              ip 255.255.255.255 = real Wi-Fi broadcast to the subnet
-//   0x02 POLL                                    -> ArtPoll broadcast
+//              ip 255.255.255.255 = AP mode: every Wi-Fi client (unicast each, see below)
+//                                   STA mode: real Wi-Fi broadcast to the subnet
+//   0x02 POLL                                    -> ArtPoll (AP mode: unicast to every client)
+//   In AP mode nothing relies on Wi-Fi broadcast: the C3's own DHCP server knows
+//   every client, and sends from the ESP32 soft-AP to x.x.x.255 failed on hardware
+//   (firmware v4: every packet a send error, no ArtPollReply).
 //   0x03 WIFI  mode(0 AP / 1 STA) channel ssid\0 pass\0 -> NVS, restart
 //   0x04 HELLO                                   -> {"t":"hello",...}
 //   0x05 FREAD  name\0                           -> {"t":"fbegin","name","size"} {"t":"fdata","off","b64"}... {"t":"fend"}
@@ -43,6 +47,9 @@
 #include <WiFiUdp.h>
 #include <Preferences.h>
 #include <LittleFS.h>
+#include <esp_wifi.h>
+#include <esp_netif.h>
+#include <errno.h>
 
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -55,7 +62,7 @@
 #endif
 
 // ================= config =================
-#define FW_VERSION 4                   // bump on every release: the web app offers the update when it sees an older one
+#define FW_VERSION 5                   // bump on every release: the web app offers the update when it sees an older one
 const uint8_t  LED_PIN       = 8;      // Super Mini blue LED, active low
 const uint8_t  DEFAULT_CH    = 6;
 const uint16_t ARTNET_PORT   = 6454;
@@ -87,6 +94,9 @@ uint8_t  nTargets = 0;
 
 struct Node { uint32_t ip; uint32_t seenMs; };
 Node     nodes[MAX_NODES];
+uint32_t stations[MAX_NODES];                    // AP mode: IPs leased to Wi-Fi clients
+uint8_t  nStations = 0;
+int      lastErrno = 0;
 uint8_t  nNodes = 0;
 volatile uint32_t pollAtMs = 0;        // != 0: poll at this time (a station just got its IP)
 
@@ -128,6 +138,15 @@ uint8_t nextSeq(uint32_t ip, uint16_t uni) {
   return 1;
 }
 
+void refreshStations() {                         // AP mode: who is connected, from the DHCP leases
+  nStations = 0;
+  if (!apMode) return;
+  wifi_sta_list_t wl; esp_netif_sta_list_t nl;
+  if (esp_wifi_ap_get_sta_list(&wl) != ESP_OK || esp_netif_get_sta_list(&wl, &nl) != ESP_OK) return;
+  for (int i = 0; i < nl.num && nStations < MAX_NODES; i++)
+    if (nl.sta[i].ip.addr) stations[nStations++] = nl.sta[i].ip.addr;
+}
+
 IPAddress subnetBroadcast() {
   if (apMode) { IPAddress a = WiFi.softAPIP(); return IPAddress(a[0], a[1], a[2], 255); }
   return WiFi.broadcastIP();
@@ -148,19 +167,24 @@ void sendArtDmxTo(IPAddress ip, uint16_t universe, const uint8_t* data, uint16_t
   if (len > n) pkt[18 + n] = 0;
   udp.beginPacket(ip, ARTNET_PORT);
   udp.write(pkt, 18 + len);
-  if (udp.endPacket()) st.out++; else st.err++; // fails when the Wi-Fi TX queue is full
+  if (udp.endPacket()) st.out++; else { st.err++; lastErrno = errno; } // e.g. Wi-Fi TX queue full
+}
+
+void sendToAll(uint16_t universe, const uint8_t* data, uint16_t n) {  // "broadcast" without broadcast
+  if (apMode) { for (uint8_t i = 0; i < nStations; i++) sendArtDmxTo(IPAddress(stations[i]), universe, data, n); }
+  else sendArtDmxTo(subnetBroadcast(), universe, data, n);
 }
 
 void sendArtDmx(const uint8_t* ip4, uint16_t universe, const uint8_t* data, uint16_t n) {
   if (!(ip4[0] | ip4[1] | ip4[2] | ip4[3])) {    // 0.0.0.0: every known node
-    if (!nNodes) {                               // nobody answered ArtPoll (yet): broadcast so the light
-      st.noNode++;                               // still works; unicast resumes once a node replies
-      sendArtDmxTo(subnetBroadcast(), universe, data, n);
+    if (!nNodes) {                               // nobody answered ArtPoll (yet): every client, so the
+      st.noNode++;                               // light still works; nodes take over once they reply
+      sendToAll(universe, data, n);
       return;
     }
     for (uint8_t i = 0; i < nNodes; i++) sendArtDmxTo(IPAddress(nodes[i].ip), universe, data, n);
   } else if ((ip4[0] & ip4[1] & ip4[2] & ip4[3]) == 255) {
-    sendArtDmxTo(subnetBroadcast(), universe, data, n);
+    sendToAll(universe, data, n);
   } else {
     sendArtDmxTo(IPAddress(ip4[0], ip4[1], ip4[2], ip4[3]), universe, data, n);
   }
@@ -189,9 +213,18 @@ void expireNodes() {
 
 void sendArtPoll() {
   static const uint8_t poll[14] = { 'A','r','t','-','N','e','t',0, 0x00,0x20, 0,14, 0x02,0 };
-  udp.beginPacket(subnetBroadcast(), ARTNET_PORT);
-  udp.write(poll, sizeof poll);
-  udp.endPacket();
+  refreshStations();
+  if (apMode) {
+    for (uint8_t i = 0; i < nStations; i++) {
+      udp.beginPacket(IPAddress(stations[i]), ARTNET_PORT);
+      udp.write(poll, sizeof poll);
+      if (!udp.endPacket()) lastErrno = errno;
+    }
+  } else {
+    udp.beginPacket(subnetBroadcast(), ARTNET_PORT);
+    udp.write(poll, sizeof poll);
+    if (!udp.endPacket()) lastErrno = errno;
+  }
   lastPollMs = millis();
 }
 
@@ -470,6 +503,12 @@ void loop() {
       (unsigned)st.in, (unsigned)st.out, (unsigned)st.err, (unsigned)st.bad, (unsigned)st.noNode, (unsigned)nNodes, (unsigned)st.loopUs,
       sta, apMode ? 0 : (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap());
     sendLine(b);
+    if (st.err && lastErrno) {                      // say why sending failed, once per second
+      snprintf(b, sizeof b, "{\"t\":\"log\",\"msg\":\"Art-Net-Sendefehler, errno %d (%s)\"}", lastErrno, strerror(lastErrno));
+      sendLine(b);
+    }
+    lastErrno = 0;
+    refreshStations();
     st = Stats();
   }
   uint32_t dt = micros() - t0;
