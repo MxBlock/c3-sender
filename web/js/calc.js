@@ -6,7 +6,8 @@
 //   export const params = { decay: { label: "Decay", value: 200, min: 0, max: 1000, step: 10, unit: "ms" } };
 //   export function create(ctx) {            // ctx: { hopMs, sampleRate, fftSize, nBins, binHz, lib }
 //     // ...state lives here...
-//     return (frame, p) => {                 // frame: { mag, rms, time, band(loHz, hiHz) }, p: slider values
+//     return (frame, p) => {                 // frame: { mag, rms, time, band(loHz, hiHz), octaves[9] }, p: slider values
+//                                            // octaves[j]: amplitude 31.25*2^j .. 31.25*2^(j+1) Hz (filter bank, not FFT)
 //       return { light: 0.5, hue: 280, plots: { anything: 0.5 } };
 //     };
 //   }

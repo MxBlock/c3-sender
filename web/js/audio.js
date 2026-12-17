@@ -1,7 +1,7 @@
 // Audio in: where the sound comes from (INPUTS) and the Web Audio graph that
 // turns it into analysis frames (AudioFeed).
 //
-//   input source --> "hop-analyzer" worklet --> onFrame(mag, rms) every hop
+//   input source --> "hop-analyzer" worklet --> onFrame(mag, rms, octaves) every hop
 //
 // Adding an input = one entry in INPUTS whose open() returns
 // { node, stop(), onEnded? }.
@@ -132,7 +132,7 @@ function testPattern(ac) {
 }
 
 export class AudioFeed {
-  // onFrame(mag: Float32Array, rms: number) once per hop, on the main thread.
+  // onFrame(mag: Float32Array, rms: number, octaves: Float32Array(9)) once per hop, on the main thread.
   // onStop(reason | null) when the feed ends for any reason.
   constructor({ hopMs, fftSize, onFrame, onStop }) {
     this.hopMs = hopMs;
@@ -164,7 +164,7 @@ export class AudioFeed {
         processorOptions: { hopMs: this.hopMs, fftSize: this.fftSize },
       });
       analyzer.port.onmessage = (ev) => {
-        if (this.ac === ac) this.onFrame(ev.data.mag, ev.data.rms);
+        if (this.ac === ac) this.onFrame(ev.data.mag, ev.data.rms, ev.data.octaves);
       };
       // The analyzer only runs while it is pulled by the destination; its
       // output is silence, the gain just makes that explicit.

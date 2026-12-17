@@ -17,6 +17,7 @@ import { makeLib } from "./lib.js";
 import { CalcRunner } from "./calc.js";
 
 export const MAX_PLOTS = 8;
+export const N_OCTAVES = 9; // frame.octaves: 31.25 * 2^j .. 31.25 * 2^(j+1) Hz, from the worklet's filter bank
 
 export class Engine {
   constructor({ hopMs = 10, windowMs = 8000, fftSize = 2048, sampleRate = 48000 } = {}) {
@@ -28,6 +29,7 @@ export class Engine {
 
     this.mags = new Float32Array(this.size * this.nBins);
     this.rms = new Float32Array(this.size);
+    this.octs = new Float32Array(this.size * N_OCTAVES);
     this.red = new Float32Array(this.size);
     this.green = new Float32Array(this.size);
     this.blue = new Float32Array(this.size);
@@ -50,6 +52,7 @@ export class Engine {
       mag: this.mags.subarray(0, this.nBins),
       rms: 0,
       time: 0,
+      octaves: this.octs.subarray(0, N_OCTAVES),
       band(loHz, hiHz) { return engine.lib.band(this.mag, loHz, hiHz); },
     };
     this.setSampleRate(sampleRate);
@@ -83,6 +86,7 @@ export class Engine {
     if (changed) {
       this.mags.fill(0);
       this.rms.fill(0);
+      this.octs.fill(0);
       this.replay();
     }
   }
@@ -129,6 +133,7 @@ export class Engine {
     const frame = this.frame;
     frame.mag = this.mags.subarray(slot * this.nBins, (slot + 1) * this.nBins);
     frame.rms = this.rms[slot];
+    frame.octaves = this.octs.subarray(slot * N_OCTAVES, (slot + 1) * N_OCTAVES);
     frame.time = (hopIndex * this.hopMs) / 1000;
     const out = this.runner.step(frame);
     this.red[slot] = out.r;
@@ -153,13 +158,15 @@ export class Engine {
 
   // One analysis frame from the audio thread. This is the clock of the
   // whole app: calculation and light output both advance from here.
-  push(mag, rms) {
+  push(mag, rms, octaves) {
     if (this.looping) {
       this.loopPos = (this.loopPos + 1) % this.size;
     } else {
       const slot = this.head;
       this.mags.set(mag, slot * this.nBins);
       this.rms[slot] = rms;
+      if (octaves) this.octs.set(octaves, slot * N_OCTAVES);
+      else this.octs.fill(0, slot * N_OCTAVES, (slot + 1) * N_OCTAVES);
       this.head = (slot + 1) % this.size;
       if (this.runner) this.run(slot, this.hops);
       this.hops++;

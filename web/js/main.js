@@ -55,7 +55,7 @@ const setStatus = (el, text, isError = false) => {
 const feed = new AudioFeed({
   hopMs: HOP_MS,
   fftSize: FFT_SIZE,
-  onFrame: (mag, rms) => engine.push(mag, rms),
+  onFrame: (mag, rms, octaves) => engine.push(mag, rms, octaves),
   onStop: (reason) => {
     $("start-btn").textContent = "Start";
     $("start-btn").classList.remove("active");
