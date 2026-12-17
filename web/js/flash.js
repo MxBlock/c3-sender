@@ -63,7 +63,11 @@ export async function flashFirmware({ gateway, manifest, log, progress }) {
       fileArray,
       flashMode: "keep", flashFreq: "keep", flashSize: "keep",
       eraseAll: false, compress: true,
-      reportProgress: (i, written) => { done[i] = written; progress(done.reduce((a, b) => a + b, 0) / total); },
+      // written/total are per file and counted in compressed bytes: scale to the file's size
+      reportProgress: (i, written, of) => {
+        done[i] = of ? (written / of) * fileArray[i].data.length : 0;
+        progress(done.reduce((a, b) => a + b, 0) / total);
+      },
     });
     log("Geschrieben, starte neu…");
     await loader.after("hard_reset");

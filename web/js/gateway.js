@@ -70,7 +70,8 @@ export class Gateway {
     this.writer = null;
     this.reader = null;
     this.busy = false;
-    this.pending = null;
+    this.pending = null;      // newest light frame waiting for the port
+    this.pendingCtl = null;   // control packets waiting (all of them, in order)
     this.hold = false;
     this.listeners = new Set(); // extra message handlers (file transfers) // true while the firmware is being flashed: no (auto-)connect
     this.stats = { frames: 0, dropped: 0, bytes: 0 };
@@ -98,6 +99,7 @@ export class Gateway {
     this.writer = port.writable.getWriter();
     this.busy = false;
     this.pending = null;
+    this.pendingCtl = null;
     port.addEventListener("disconnect", () => this.close("USB getrennt"));
     this.readLoop(port);
     this.onState(true, null);
@@ -137,11 +139,14 @@ export class Gateway {
     }
   }
 
-  // bytes = one or more wire frames. force = never dropped (control commands).
+  // bytes = one or more wire frames. force = never dropped (control commands,
+  // file transfers). Two queues: control packets are all kept in order, of the
+  // light frames only the newest. A light frame must never evict a control
+  // packet -- that lost "App auf C3 speichern" commands while audio was running.
   send(bytes, force = false) {
     if (!this.writer) return false;
     if (this.busy) {
-      if (force) this.pending = this.pending ? concat(this.pending, bytes) : bytes;
+      if (force) this.pendingCtl = this.pendingCtl ? concat(this.pendingCtl, bytes) : bytes;
       else { if (this.pending) this.stats.dropped++; this.pending = bytes; }
       return true;
     }
@@ -150,9 +155,12 @@ export class Gateway {
     this.stats.bytes += bytes.length;
     this.writer.write(bytes).then(() => {
       this.busy = false;
-      const next = this.pending;
+      const ctl = this.pendingCtl, frame = this.pending;
+      this.pendingCtl = null;
       this.pending = null;
-      if (next) this.send(next);
+      if (ctl && frame) this.send(concat(ctl, frame), true);
+      else if (ctl) this.send(ctl, true);
+      else if (frame) this.send(frame);
     }, (err) => { this.busy = false; this.close(err.message); });
     return true;
   }

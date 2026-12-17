@@ -48,7 +48,10 @@ function mockC3(initialFs) {
       port.opened++;
       let rx = [];
       port.readable = new ReadableStream({ start(c) { ctl = c; }, cancel() { ctl = null; } });
-      port.writable = new WritableStream({ write(chunk) { for (const x of chunk) { if (x === 0) { handle(decode(rx)); rx = []; } else rx.push(x); } } });
+      port.writable = new WritableStream({ async write(chunk) {
+        await new Promise((r) => setTimeout(r, 15)); // real USB writes take time: makes the app queue frames
+        for (const x of chunk) { if (x === 0) { handle(decode(rx)); rx = []; } else rx.push(x); }
+      } });
     },
     async close() { port.readable = null; port.writable = null; ctl = null; },
   };
@@ -59,7 +62,7 @@ function mockC3(initialFs) {
   Object.defineProperty(navigator, "serial", { value: serial });
 }
 
-const browser = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+const browser = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox", "--autoplay-policy=no-user-gesture-required"] });
 const errors = [];
 try {
   // ---- 1. upload from the app ----
@@ -69,6 +72,10 @@ try {
   await page.goto(pathToFileURL(dist("c3_sender.html")).href);
   await page.click("#gw-btn");
   await page.waitForFunction(() => !document.querySelector("#app-upload").disabled);
+  // audio running -> DMX frames stream while uploading (regression: they used to evict control packets)
+  await page.select("#input-select", "test");
+  await page.click("#start-btn");
+  await new Promise((r) => setTimeout(r, 800));
   const [chooser] = await Promise.all([page.waitForFileChooser(), page.click("#app-upload")]);
   await chooser.accept([dist("c3_sender.html")]);
   await page.waitForFunction(() => /App gespeichert/.test(document.querySelector("#gw-status").textContent), { timeout: 15000 });
@@ -84,6 +91,7 @@ try {
   await page2.goto(pathToFileURL(dist("c3_loader.html")).href);
   await page2.waitForFunction(() => document.querySelector("h1") && document.querySelector("h1").textContent === "c3-sender", { timeout: 10000 });
   await page2.waitForFunction(() => document.querySelector("#gw-btn") && document.querySelector("#gw-btn").classList.contains("active"), { timeout: 5000 });
+  await page2.waitForFunction(() => document.querySelector("#gw-info").textContent.includes("c3-artnet-gw"), { timeout: 5000 });
   const r = await page2.evaluate(() => ({ opened: window.__port.opened, calc: document.querySelector("#calc-status").textContent,
     info: document.querySelector("#gw-info").textContent, cmds: window.__log.join(",") }));
   console.log("loader:", r);
