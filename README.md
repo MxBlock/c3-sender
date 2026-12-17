@@ -65,7 +65,7 @@ Den Auswahldialog von `getDisplayMedia` verlangt Chrome bei jeder Aufnahme, kein
 
 Nach dem Flashen zeigt das Abzeichen neben „Verbinden“ die laufende Firmware („Firmware v3 ✓ aktuell“). Bleibt es bei „keine Antwort“, C3 kurz abziehen und wieder einstecken. Der App-Stand steht klein neben dem Titel.
 
-**WLAN-Passwort:** Die Firmware von GitHub enthält kein echtes Passwort (keine `secrets.h` im öffentlichen Repo), der C3 startet mit dem Platzhalter `change-me-too`. Einmal unter „WLAN…“ das Passwort der Knoten eintragen, es bleibt im NVS und übersteht spätere Updates. Solange der Platzhalter aktiv ist, warnt die Gateway-Zeile.
+**WLAN-Passwort:** Die Firmware von GitHub enthält kein echtes Passwort (keine `secrets.h` im öffentlichen Repo), der C3 startet mit dem Platzhalter `change-me-too`. Einmal unter „WLAN…“ das Passwort der Knoten eintragen, es bleibt im NVS und übersteht spätere Updates. Solange der Platzhalter aktiv ist, warnt die Gateway-Zeile. Typisches Symptom sonst: 0 Knoten und „Sendefehler, errno 12“, weil der Knoten gar nicht im WLAN ist. Die Statuszeile listet die IPs der verbundenen WLAN-Clients.
 
 ## Ziel pro Gerät
 
@@ -73,7 +73,7 @@ Nach dem Flashen zeigt das Abzeichen neben „Verbinden“ die laufende Firmware
 |---|---|---|
 | **Alle Knoten** (Standard) | dasselbe ArtDmx per Unicast an jeden gefundenen Knoten | ein Signal für alle |
 | Feste IP | nur an diesen Knoten | dedizierte Steuerung, später eigenes Signal pro Gerät |
-| Broadcast | AP-Modus: Unicast an jeden WLAN-Client (DHCP-Liste des C3). STA-Modus: ein Paket an x.x.x.255 | Echter Broadcast nur im STA-Modus: kein ACK/Retry, niedrigste Basisrate, DTIM-Verzögerung [Sicher]. Im AP-Modus schlugen Sends an x.x.x.255 auf der Hardware fehl (v4) |
+| Broadcast | ein Paket an x.x.x.255 | Notlösung: kein ACK/Retry, niedrigste Basisrate, Zustellung erst beim DTIM, sobald ein Client schläft [Sicher] |
 
 Warum nicht einfach Broadcast: Unicast an 2–5 Knoten kostet ein paar Pakete mehr Airtime, ist aber bestätigt und wird wiederholt. Genau deshalb ist live-light damals von Broadcast auf Unicast umgestiegen.
 Jeder Knoten übernimmt nur sein eigenes Universe. Geräte mit unterschiedlicher Kanalbelegung trennt man deshalb über das Universe (Strobe U0, WS2812 U1), nicht über die IP. Neue Knoten findet der C3 automatisch: Er schickt ~1,5 s nach dem WLAN-Beitritt ein ArtPoll, sonst alle 5 s.
@@ -85,8 +85,8 @@ Die App verbindet sich automatisch, sobald der C3 eingesteckt wird. Voraussetzun
 | Richtung | Format |
 |---|---|
 | Browser → C3 | COBS-Frame + `0x00`; dekodiert `cmd · body · xor` |
-| `0x01` DMX | `ip[4] universe(u16 LE) data[n]` → C3 sendet ArtDmx (Sequenznummer pro IP+Universe). `0.0.0.0` = alle per ArtPoll gefundenen Knoten (Multi-Unicast), `255.255.255.255` = alle WLAN-Clients (AP) bzw. Broadcast (STA). Antwortet kein Knoten auf ArtPoll, geht `0.0.0.0` an alle WLAN-Clients |
-| `0x02` POLL | ArtPoll, im AP-Modus per Unicast an jeden Client (zusätzlich automatisch alle 5 s) |
+| `0x01` DMX | `ip[4] universe(u16 LE) data[n]` → C3 sendet ArtDmx (Sequenznummer pro IP+Universe). `0.0.0.0` = alle per ArtPoll gefundenen Knoten (Multi-Unicast), `255.255.255.255` = WLAN-Broadcast. Solange kein Knoten auf ArtPoll antwortet, geht `0.0.0.0` per Broadcast |
+| `0x02` POLL | ArtPoll-Broadcast (zusätzlich automatisch alle 5 s) |
 | `0x03` WIFI | `mode(0=AP,1=STA) kanal ssid\0 pass\0` → NVS, Neustart |
 | `0x04` HELLO | C3 antwortet mit `{"t":"hello",…}` |
 | `0x05` FREAD `name\0` | Datei aus LittleFS als `fbegin` / `fdata` (Base64, 768 B) / `fend` |

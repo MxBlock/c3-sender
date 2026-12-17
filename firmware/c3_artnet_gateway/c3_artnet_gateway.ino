@@ -15,13 +15,10 @@
 // Serial protocol (browser -> C3), every packet COBS-encoded + 0x00 delimiter:
 //   decoded = cmd(1) body(n) xor(1)            xor over cmd+body
 //   0x01 DMX   ip[4] universe(u16 LE) data[..]  -> ArtDmx, sequence numbers per (ip, universe)
-//              ip 0.0.0.0         = every node that answered ArtPoll (multi-unicast, default)
-//              ip 255.255.255.255 = AP mode: every Wi-Fi client (unicast each, see below)
-//                                   STA mode: real Wi-Fi broadcast to the subnet
-//   0x02 POLL                                    -> ArtPoll (AP mode: unicast to every client)
-//   In AP mode nothing relies on Wi-Fi broadcast: the C3's own DHCP server knows
-//   every client, and sends from the ESP32 soft-AP to x.x.x.255 failed on hardware
-//   (firmware v4: every packet a send error, no ArtPollReply).
+//              ip 0.0.0.0         = every node that answered ArtPoll (multi-unicast, default);
+//                                   subnet broadcast while no node has answered yet
+//              ip 255.255.255.255 = real Wi-Fi broadcast to the subnet
+//   0x02 POLL                                    -> ArtPoll broadcast
 //   0x03 WIFI  mode(0 AP / 1 STA) channel ssid\0 pass\0 -> NVS, restart
 //   0x04 HELLO                                   -> {"t":"hello",...}
 //   0x05 FREAD  name\0                           -> {"t":"fbegin","name","size"} {"t":"fdata","off","b64"}... {"t":"fend"}
@@ -62,7 +59,7 @@
 #endif
 
 // ================= config =================
-#define FW_VERSION 7                   // bump on every release: the web app offers the update when it sees an older one
+#define FW_VERSION 8                   // bump on every release: the web app offers the update when it sees an older one
 const uint8_t  LED_PIN       = 8;      // Super Mini blue LED, active low
 const uint8_t  DEFAULT_CH    = 6;
 const uint16_t ARTNET_PORT   = 6454;
@@ -94,7 +91,7 @@ uint8_t  nTargets = 0;
 
 struct Node { uint32_t ip; uint32_t seenMs; };
 Node     nodes[MAX_NODES];
-uint32_t stations[MAX_NODES];                    // AP mode: IPs leased to Wi-Fi clients
+uint32_t stations[MAX_NODES];                    // AP mode: IPs leased to Wi-Fi clients (status line only)
 uint8_t  nStations = 0;
 int      lastErrno = 0;
 uint8_t  nNodes = 0;
@@ -168,24 +165,19 @@ void sendArtDmxTo(IPAddress ip, uint16_t universe, const uint8_t* data, uint16_t
   if (len > n) pkt[18 + n] = 0;
   udp.beginPacket(ip, ARTNET_PORT);
   udp.write(pkt, 18 + len);
-  if (udp.endPacket()) st.out++; else { st.err++; lastErrno = errno; } // e.g. Wi-Fi TX queue full
-}
-
-void sendToAll(uint16_t universe, const uint8_t* data, uint16_t n) {  // "broadcast" without broadcast
-  if (apMode) { for (uint8_t i = 0; i < nStations; i++) sendArtDmxTo(IPAddress(stations[i]), universe, data, n); }
-  else sendArtDmxTo(subnetBroadcast(), universe, data, n);
+  if (udp.endPacket()) st.out++; else { st.err++; lastErrno = errno; } // errno 12: TX/ARP queue full, target unreachable
 }
 
 void sendArtDmx(const uint8_t* ip4, uint16_t universe, const uint8_t* data, uint16_t n) {
   if (!(ip4[0] | ip4[1] | ip4[2] | ip4[3])) {    // 0.0.0.0: every known node
-    if (!nNodes) {                               // nobody answered ArtPoll (yet): every client, so the
-      st.noNode++;                               // light still works; nodes take over once they reply
-      sendToAll(universe, data, n);
+    if (!nNodes) {                               // nobody answered ArtPoll (yet): broadcast, so the
+      st.noNode++;                               // light still works; unicast once a node replies
+      sendArtDmxTo(subnetBroadcast(), universe, data, n);
       return;
     }
     for (uint8_t i = 0; i < nNodes; i++) sendArtDmxTo(IPAddress(nodes[i].ip), universe, data, n);
   } else if ((ip4[0] & ip4[1] & ip4[2] & ip4[3]) == 255) {
-    sendToAll(universe, data, n);
+    sendArtDmxTo(subnetBroadcast(), universe, data, n);
   } else {
     sendArtDmxTo(IPAddress(ip4[0], ip4[1], ip4[2], ip4[3]), universe, data, n);
   }
@@ -214,18 +206,9 @@ void expireNodes() {
 
 void sendArtPoll() {
   static const uint8_t poll[14] = { 'A','r','t','-','N','e','t',0, 0x00,0x20, 0,14, 0x02,0 };
-  refreshStations();
-  if (apMode) {
-    for (uint8_t i = 0; i < nStations; i++) {
-      udp.beginPacket(IPAddress(stations[i]), ARTNET_PORT);
-      udp.write(poll, sizeof poll);
-      if (!udp.endPacket()) lastErrno = errno;
-    }
-  } else {
-    udp.beginPacket(subnetBroadcast(), ARTNET_PORT);
-    udp.write(poll, sizeof poll);
-    if (!udp.endPacket()) lastErrno = errno;
-  }
+  udp.beginPacket(subnetBroadcast(), ARTNET_PORT);
+  udp.write(poll, sizeof poll);
+  if (!udp.endPacket()) lastErrno = errno;
   lastPollMs = millis();
 }
 

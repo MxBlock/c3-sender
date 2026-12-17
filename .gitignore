@@ -1,3 +1,4 @@
 node_modules/
 dist/site/
 firmware/c3_artnet_gateway/secrets.h
+firmware/build/
