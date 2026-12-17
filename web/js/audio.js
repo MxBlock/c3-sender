@@ -86,7 +86,7 @@ async function displayAudio(ac, surface) {
     systemAudio: "include",
     selfBrowserSurface: "exclude",
     surfaceSwitching: "include",
-    monitorTypeSurfaces: surface === "monitor" ? "include" : "exclude",
+    monitorTypeSurfaces: "include", // always offer "Gesamter Bildschirm", the hint only preselects
     preferCurrentTab: false,
   });
   const track = stream.getAudioTracks()[0];

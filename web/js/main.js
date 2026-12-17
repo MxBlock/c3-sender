@@ -68,6 +68,9 @@ const feed = new AudioFeed({
 
 const inputSelect = $("input-select");
 for (const input of INPUTS) inputSelect.add(new Option(input.label, input.id));
+// Since build 2026-12-17 the whole screen is the default; an older stored
+// "tab" choice would otherwise keep hiding it. Migrate once.
+if (!store.get("inputV2", false)) { store.set("input", "screen"); store.set("inputV2", true); }
 inputSelect.value = store.get("input", "screen");
 if (!inputSelect.value) inputSelect.value = "screen";
 
