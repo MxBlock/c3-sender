@@ -112,3 +112,8 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
 .nodes { font-size: 12px; color: var(--text-secondary); margin: 6px 0; }
 .node { margin: 2px 0; }
 #fw-progress { width: 140px; }
+.build { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 8px; }
+.fw-badge { font-size: 12px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--gridline); color: var(--text-secondary); }
+.fw-badge.ok { border-color: var(--on); color: #7ad77a; }
+.fw-badge.old { border-color: #b07a00; color: #f0b54a; }
+.fw-badge.bad { border-color: var(--error); color: var(--error); }

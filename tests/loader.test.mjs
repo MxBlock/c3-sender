@@ -89,7 +89,7 @@ try {
   await page2.evaluateOnNewDocument((fs) => { window.__granted = true; }, null);
   await page2.evaluateOnNewDocument(mockC3, { "app.html": saved.b64 });
   await page2.goto(pathToFileURL(dist("c3_loader.html")).href);
-  await page2.waitForFunction(() => document.querySelector("h1") && document.querySelector("h1").textContent === "c3-sender", { timeout: 10000 });
+  await page2.waitForFunction(() => document.querySelector("h1") && document.querySelector("h1").textContent.startsWith("c3-sender"), { timeout: 10000 });
   await page2.waitForFunction(() => document.querySelector("#gw-btn") && document.querySelector("#gw-btn").classList.contains("active"), { timeout: 5000 });
   await page2.waitForFunction(() => document.querySelector("#gw-info").textContent.includes("c3-artnet-gw"), { timeout: 5000 });
   const r = await page2.evaluate(() => ({ opened: window.__port.opened, calc: document.querySelector("#calc-status").textContent,

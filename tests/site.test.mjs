@@ -53,7 +53,7 @@ try {
   server.kill();
   await new Promise((r) => setTimeout(r, 300));
   await page.reload();
-  const offlineTitle = await page.$eval("h1", (h) => h.textContent);
+  const offlineTitle = await page.$eval("h1", (h) => h.firstChild.textContent.trim());
 
   console.log({ fwText, esptool, manifestErrors, installabilityErrors: installabilityErrors.map((e) => e.errorId),
                 fw: { version: manifest.version, files: manifest.files.map((f) => `${f.file}@0x${f.address.toString(16)}`) },

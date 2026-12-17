@@ -70,7 +70,10 @@ export async function flashFirmware({ gateway, manifest, log, progress }) {
       },
     });
     log("Geschrieben, starte neu…");
-    await loader.after("hard_reset");
+    // esptool-js' "hard_reset" only releases RTS; on USB-Serial-JTAG the chip
+    // then stays in the flasher until it is unplugged. Pulse RTS with DTR low
+    // like esptool.py does: RTS high = reset, low again = boot the firmware.
+    await loader.after("custom_reset", false, "D0|R1|W200|R0|W200");
     await transport.disconnect();
   } finally {
     gateway.hold = false;

@@ -11,13 +11,14 @@
 </head>
 <body>
 <div class="root">
-  <h1>c3-sender</h1>
+  <h1>c3-sender <span class="build" id="app-build"></span></h1>
   <p class="subtitle">Audio &rarr; live-light-Berechnung im Browser &rarr; USB (Web Serial) &rarr; ESP32-C3 &rarr; Art-Net per WLAN. Kein Server, keine Installation.</p>
 
   <div class="panel">
     <div class="row">
       <h2>Gateway (ESP32-C3)</h2>
       <button id="gw-btn" type="button" class="toggle">Verbinden</button>
+      <span class="fw-badge" id="fw-version" hidden></span>
       <button id="poll-btn" type="button" class="btn" disabled title="ArtPoll: Knoten im WLAN suchen">Knoten suchen</button>
       <button id="wifi-btn" type="button" class="btn" disabled>WLAN&hellip;</button>
       <button id="fw-btn" type="button" class="btn" hidden>Firmware&hellip;</button>

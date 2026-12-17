@@ -18,7 +18,7 @@ import { Devices } from "./devices.js";
 import { Gateway, packet, wifiPacket, CMD } from "./gateway.js";
 import { fileInfo, uploadFile } from "./files.js";
 import { flashAvailable, flashFirmware, latestFirmware, reportedVersion } from "./flash.js";
-import { BUILTIN_CALCS } from "./generated.js";
+import { APP_BUILD, BUILTIN_CALCS } from "./generated.js";
 import { store } from "./store.js";
 
 const HOP_MS = 10;
@@ -68,8 +68,8 @@ const feed = new AudioFeed({
 
 const inputSelect = $("input-select");
 for (const input of INPUTS) inputSelect.add(new Option(input.label, input.id));
-inputSelect.value = store.get("input", "tab");
-if (!inputSelect.value) inputSelect.value = "tab";
+inputSelect.value = store.get("input", "screen");
+if (!inputSelect.value) inputSelect.value = "screen";
 
 async function updateInputFields() {
   const id = inputSelect.value;
@@ -456,6 +456,10 @@ function log(text) {
 
 function onGatewayState(connected, reason) {
   setTimeout(updateFirmwareButton);
+  clearTimeout(helloTimer);
+  gwInfo = null;
+  showFirmware("waiting");
+  if (connected) helloTimer = setTimeout(() => { if (!gwInfo) { showFirmware("silent"); log("Firmware antwortet nicht (kein hello). C3 ab- und anstecken oder Firmware flashen."); } }, 3000);
   gwBtn.textContent = connected ? "Verbunden · trennen" : "Verbinden";
   gwBtn.classList.toggle("active", connected);
   $("poll-btn").disabled = !connected;
@@ -469,6 +473,7 @@ function onGatewayState(connected, reason) {
 function onGatewayMessage(msg) {
   switch (msg.t) {
     case "hello":
+      clearTimeout(helloTimer);
       gwInfo = msg;
       $("gw-info").textContent = `${msg.fw} · ${msg.mode === "ap" ? "Access Point" : "Station"} „${msg.ssid}“, Kanal ${msg.ch}, IP ${msg.ip}` +
         (msg.wifi ? "" : " · WLAN nicht verbunden");
@@ -536,7 +541,31 @@ $("wifi-save").addEventListener("click", () => {
 // ---- firmware update (hosted version only) ----
 let fwLatest = null;
 
+// Firmware badge next to "Verbinden": what runs on the C3, compared with the
+// newest one this page offers. "keine Antwort" = the port is open but the
+// firmware never said hello (crashed, or still in the flasher after an update).
+let helloTimer = null;
+function showFirmware(state) {
+  const el = $("fw-version");
+  el.hidden = !gateway.connected;
+  el.className = "fw-badge";
+  if (!gateway.connected) return;
+  if (state === "waiting") { el.textContent = "Firmware: …"; return; }
+  if (state === "silent") {
+    el.textContent = "Firmware: keine Antwort";
+    el.classList.add("bad");
+    el.title = "Der Port ist offen, aber die Firmware meldet sich nicht. C3 einmal ab- und wieder anstecken. Hilft das nicht: Firmware flashen.";
+    return;
+  }
+  const v = reportedVersion(gwInfo);
+  const latest = fwLatest ? fwLatest.version : null;
+  el.textContent = `Firmware v${v}` + (latest == null ? "" : v >= latest ? " ✓ aktuell" : ` (neu: v${latest})`);
+  el.classList.add(latest == null || v >= latest ? "ok" : "old");
+  el.title = gwInfo.fw || "";
+}
+
 function updateFirmwareButton() {
+  if (gwInfo && gateway.connected) showFirmware();
   const btn = $("fw-btn");
   if (!fwLatest) { btn.hidden = true; return; }
   btn.hidden = false;
@@ -556,7 +585,16 @@ $("fw-btn").addEventListener("click", async () => {
   setStatus($("gw-status"), "Firmware wird geschrieben – USB nicht trennen");
   try {
     await flashFirmware({ gateway, manifest: fwLatest, log, progress: (p) => { bar.value = p; } });
-    setStatus($("gw-status"), `Firmware v${fwLatest.version} geschrieben`);
+    setStatus($("gw-status"), `Firmware v${fwLatest.version} geschrieben, warte auf Neustart…`);
+    // Success = the new firmware reports itself after the reboot.
+    const t0 = performance.now();
+    while (performance.now() - t0 < 10000 && !(gwInfo && reportedVersion(gwInfo) === fwLatest.version)) await new Promise((r) => setTimeout(r, 250));
+    if (gwInfo && reportedVersion(gwInfo) === fwLatest.version) {
+      setStatus($("gw-status"), `Firmware v${fwLatest.version} läuft ✓`);
+      log(`Firmware-Update erfolgreich: v${fwLatest.version} läuft`);
+    } else {
+      setStatus($("gw-status"), "Geschrieben, aber die neue Firmware meldet sich nicht: C3 einmal ab- und wieder anstecken", true);
+    }
   } catch (err) {
     setStatus($("gw-status"), "Flashen fehlgeschlagen: " + (err.message || err), true);
     log("Flashen fehlgeschlagen: " + (err.message || err));
@@ -632,6 +670,7 @@ $("test-btn").addEventListener("click", () => {
 // ---------------------------------------------------------------------------
 
 async function init() {
+  $("app-build").textContent = `App ${APP_BUILD.date} · ${APP_BUILD.hash}`;
   if (!Gateway.supported) {
     gwBtn.disabled = true;
     setStatus($("gw-status"), "Dieser Browser kann kein Web Serial: Chrome oder Edge am Desktop verwenden" +

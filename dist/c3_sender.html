@@ -119,19 +119,25 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
 .nodes { font-size: 12px; color: var(--text-secondary); margin: 6px 0; }
 .node { margin: 2px 0; }
 #fw-progress { width: 140px; }
+.build { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 8px; }
+.fw-badge { font-size: 12px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--gridline); color: var(--text-secondary); }
+.fw-badge.ok { border-color: var(--on); color: #7ad77a; }
+.fw-badge.old { border-color: #b07a00; color: #f0b54a; }
+.fw-badge.bad { border-color: var(--error); color: var(--error); }
 
 </style>
 <meta name="theme-color" content="#0d0d0d">
 </head>
 <body>
 <div class="root">
-  <h1>c3-sender</h1>
+  <h1>c3-sender <span class="build" id="app-build"></span></h1>
   <p class="subtitle">Audio &rarr; live-light-Berechnung im Browser &rarr; USB (Web Serial) &rarr; ESP32-C3 &rarr; Art-Net per WLAN. Kein Server, keine Installation.</p>
 
   <div class="panel">
     <div class="row">
       <h2>Gateway (ESP32-C3)</h2>
       <button id="gw-btn" type="button" class="toggle">Verbinden</button>
+      <span class="fw-badge" id="fw-version" hidden></span>
       <button id="poll-btn" type="button" class="btn" disabled title="ArtPoll: Knoten im WLAN suchen">Knoten suchen</button>
       <button id="wifi-btn" type="button" class="btn" disabled>WLAN&hellip;</button>
       <button id="fw-btn" type="button" class="btn" hidden>Firmware&hellip;</button>
@@ -256,8 +262,9 @@ const BUILTIN_CALCS = {
  "flash-decay": "// Flash on every onset, then fade out. Loud passages fade faster and use the\n// full brightness range; quiet passages fade slower and are pushed down by\n// a gamma curve, so they read as one calm glow instead of flickering.\n\nexport const params = {\n  decay: {\n    label: \"Decay\", value: 50, min: 0, max: 1000, step: 10, unit: \"ms\",\n    hint: \"Half-life of the fade after a flash, at medium loudness. Loud moments fade up to 2x faster, quiet ones hold up to 2x longer.\",\n  },\n  energyAvg: {\n    label: \"Energy averaging\", value: 10, min: 0, max: 180, step: 1, unit: \"s\",\n    hint: \"How slowly the loudness average (which drives gamma) follows the music. Larger = steadier, a single loud hit barely moves it.\",\n  },\n  gamma: {\n    label: \"Gamma (quiet passages)\", value: 3.2, min: 1, max: 5, step: 0.1,\n    hint: \"light ^ gamma. Slides from 1 (loud: linear, full spread) up to this value (quiet: low values crushed).\",\n  },\n  hue: { label: \"Hue\", value: 280, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib }) {\n  const onset = lib.onset();         // 0..1, spikes when the spectrum suddenly grows\n  const loudness = lib.normalizer(); // rms relative to its own recent peak, 0..1\n  const average = lib.smoother();\n  let light = 0;\n\n  return (frame, p) => {\n    const hit = onset(frame.mag);\n    const energy = loudness(frame.rms);\n\n    const halfLife = p.decay * lib.lerp(2, 0.5, energy);\n    light = Math.max(hit, light * lib.decay(halfLife));\n\n    const level = average(energy, 1000 * p.energyAvg); // slider is in seconds, smoother takes ms\n    const gamma = lib.lerp(p.gamma, 1, level);\n\n    return {\n      light: Math.pow(light, gamma),\n      hue: p.hue,\n      plots: { onset: hit, energy, \"energy avg\": level },\n    };\n  };\n}\n",
  "spectrum-color": "// Color from the spectrum: bass drives red, mids drive green, treble drives\n// blue. Shows how to return a direct { rgb } instead of brightness + hue.\n\nexport const params = {\n  lowMid:   { label: \"Bass / mid split\", value: 250, min: 60, max: 1000, step: 10, unit: \"Hz\" },\n  midHigh:  { label: \"Mid / treble split\", value: 2500, min: 500, max: 8000, step: 50, unit: \"Hz\" },\n  release:  { label: \"Release\", value: 120, min: 0, max: 1000, step: 10, unit: \"ms\" },\n  contrast: { label: \"Contrast\", value: 2, min: 0.5, max: 4, step: 0.1, hint: \"Exponent on each channel: higher = only the peaks light up.\" },\n};\n\nexport function create({ lib }) {\n  const channels = [0, 1, 2].map(() => ({ gain: lib.normalizer(8000), envelope: lib.follower() }));\n\n  return (frame, p) => {\n    const edges = [30, p.lowMid, p.midHigh, 12000];\n    const rgb = channels.map((c, i) => {\n      const level = c.gain(frame.band(edges[i], edges[i + 1]));\n      return Math.pow(c.envelope(level, p.release), p.contrast);\n    });\n    return { rgb, plots: { bass: rgb[0], mid: rgb[1], treble: rgb[2] } };\n  };\n}\n"
 };
+const APP_BUILD = {"date":"2026-12-17","hash":"3f05728"};
 
-return { WORKLET_SRC, BUILTIN_CALCS };
+return { WORKLET_SRC, BUILTIN_CALCS, APP_BUILD };
 })();
 
 // ===== audio.js =====
@@ -280,16 +287,16 @@ const RAW_AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainCo
 
 const INPUTS = [
   {
+    id: "screen",
+    label: "Systemaudio (ganzer Bildschirm)",
+    hint: "Standard: erfasst den gesamten Ton des PCs (Spotify, Browser, Spiele), auch mit Kopfhörern. Bildschirm anklicken, „Systemaudio teilen“ ist vorausgewählt, Teilen. Nur der Ton wird genutzt, das Bild wird sofort verworfen. Systemtöne (Benachrichtigungen) kommen mit.",
+    open: (ac) => displayAudio(ac, "monitor"),
+  },
+  {
     id: "tab",
     label: "Browser-Tab (Tab-Audio)",
     hint: "Der Dialog öffnet direkt bei den Tabs, „Tab-Audio teilen“ ist vorausgewählt: Tab anklicken, Teilen. Digital, funktioniert auch mit Kopfhörern. Nur der Ton wird genutzt, das Bild wird sofort verworfen.",
     open: (ac) => displayAudio(ac, "browser"),
-  },
-  {
-    id: "screen",
-    label: "Ganzer Bildschirm + Systemaudio",
-    hint: "Für Desktop-Apps (Spotify, VLC, Spiele): Bildschirm wählen, „Systemaudio teilen“ an lassen, Teilen. Windows/ChromeOS. Nur der Ton wird genutzt.",
-    open: (ac) => displayAudio(ac, "monitor"),
   },
   {
     id: "device",
@@ -2031,7 +2038,10 @@ async function flashFirmware({ gateway, manifest, log, progress }) {
       },
     });
     log("Geschrieben, starte neu…");
-    await loader.after("hard_reset");
+    // esptool-js' "hard_reset" only releases RTS; on USB-Serial-JTAG the chip
+    // then stays in the flasher until it is unplugged. Pulse RTS with DTR low
+    // like esptool.py does: RTS high = reset, low again = boot the firmware.
+    await loader.after("custom_reset", false, "D0|R1|W200|R0|W200");
     await transport.disconnect();
   } finally {
     gateway.hold = false;
@@ -2066,7 +2076,7 @@ const { Devices } = __devices;
 const { Gateway, packet, wifiPacket, CMD } = __gateway;
 const { fileInfo, uploadFile } = __files;
 const { flashAvailable, flashFirmware, latestFirmware, reportedVersion } = __flash;
-const { BUILTIN_CALCS } = __generated;
+const { APP_BUILD, BUILTIN_CALCS } = __generated;
 const { store } = __store;
 const HOP_MS = 10;
 const WINDOW_MS = 8000;
@@ -2115,8 +2125,8 @@ const feed = new AudioFeed({
 
 const inputSelect = $("input-select");
 for (const input of INPUTS) inputSelect.add(new Option(input.label, input.id));
-inputSelect.value = store.get("input", "tab");
-if (!inputSelect.value) inputSelect.value = "tab";
+inputSelect.value = store.get("input", "screen");
+if (!inputSelect.value) inputSelect.value = "screen";
 
 async function updateInputFields() {
   const id = inputSelect.value;
@@ -2503,6 +2513,10 @@ function log(text) {
 
 function onGatewayState(connected, reason) {
   setTimeout(updateFirmwareButton);
+  clearTimeout(helloTimer);
+  gwInfo = null;
+  showFirmware("waiting");
+  if (connected) helloTimer = setTimeout(() => { if (!gwInfo) { showFirmware("silent"); log("Firmware antwortet nicht (kein hello). C3 ab- und anstecken oder Firmware flashen."); } }, 3000);
   gwBtn.textContent = connected ? "Verbunden · trennen" : "Verbinden";
   gwBtn.classList.toggle("active", connected);
   $("poll-btn").disabled = !connected;
@@ -2516,6 +2530,7 @@ function onGatewayState(connected, reason) {
 function onGatewayMessage(msg) {
   switch (msg.t) {
     case "hello":
+      clearTimeout(helloTimer);
       gwInfo = msg;
       $("gw-info").textContent = `${msg.fw} · ${msg.mode === "ap" ? "Access Point" : "Station"} „${msg.ssid}“, Kanal ${msg.ch}, IP ${msg.ip}` +
         (msg.wifi ? "" : " · WLAN nicht verbunden");
@@ -2583,7 +2598,31 @@ $("wifi-save").addEventListener("click", () => {
 // ---- firmware update (hosted version only) ----
 let fwLatest = null;
 
+// Firmware badge next to "Verbinden": what runs on the C3, compared with the
+// newest one this page offers. "keine Antwort" = the port is open but the
+// firmware never said hello (crashed, or still in the flasher after an update).
+let helloTimer = null;
+function showFirmware(state) {
+  const el = $("fw-version");
+  el.hidden = !gateway.connected;
+  el.className = "fw-badge";
+  if (!gateway.connected) return;
+  if (state === "waiting") { el.textContent = "Firmware: …"; return; }
+  if (state === "silent") {
+    el.textContent = "Firmware: keine Antwort";
+    el.classList.add("bad");
+    el.title = "Der Port ist offen, aber die Firmware meldet sich nicht. C3 einmal ab- und wieder anstecken. Hilft das nicht: Firmware flashen.";
+    return;
+  }
+  const v = reportedVersion(gwInfo);
+  const latest = fwLatest ? fwLatest.version : null;
+  el.textContent = `Firmware v${v}` + (latest == null ? "" : v >= latest ? " ✓ aktuell" : ` (neu: v${latest})`);
+  el.classList.add(latest == null || v >= latest ? "ok" : "old");
+  el.title = gwInfo.fw || "";
+}
+
 function updateFirmwareButton() {
+  if (gwInfo && gateway.connected) showFirmware();
   const btn = $("fw-btn");
   if (!fwLatest) { btn.hidden = true; return; }
   btn.hidden = false;
@@ -2603,7 +2642,16 @@ $("fw-btn").addEventListener("click", async () => {
   setStatus($("gw-status"), "Firmware wird geschrieben – USB nicht trennen");
   try {
     await flashFirmware({ gateway, manifest: fwLatest, log, progress: (p) => { bar.value = p; } });
-    setStatus($("gw-status"), `Firmware v${fwLatest.version} geschrieben`);
+    setStatus($("gw-status"), `Firmware v${fwLatest.version} geschrieben, warte auf Neustart…`);
+    // Success = the new firmware reports itself after the reboot.
+    const t0 = performance.now();
+    while (performance.now() - t0 < 10000 && !(gwInfo && reportedVersion(gwInfo) === fwLatest.version)) await new Promise((r) => setTimeout(r, 250));
+    if (gwInfo && reportedVersion(gwInfo) === fwLatest.version) {
+      setStatus($("gw-status"), `Firmware v${fwLatest.version} läuft ✓`);
+      log(`Firmware-Update erfolgreich: v${fwLatest.version} läuft`);
+    } else {
+      setStatus($("gw-status"), "Geschrieben, aber die neue Firmware meldet sich nicht: C3 einmal ab- und wieder anstecken", true);
+    }
   } catch (err) {
     setStatus($("gw-status"), "Flashen fehlgeschlagen: " + (err.message || err), true);
     log("Flashen fehlgeschlagen: " + (err.message || err));
@@ -2679,6 +2727,7 @@ $("test-btn").addEventListener("click", () => {
 // ---------------------------------------------------------------------------
 
 async function init() {
+  $("app-build").textContent = `App ${APP_BUILD.date} · ${APP_BUILD.hash}`;
   if (!Gateway.supported) {
     gwBtn.disabled = true;
     setStatus($("gw-status"), "Dieser Browser kann kein Web Serial: Chrome oder Edge am Desktop verwenden" +

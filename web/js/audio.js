@@ -17,16 +17,16 @@ const RAW_AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainCo
 
 export const INPUTS = [
   {
+    id: "screen",
+    label: "Systemaudio (ganzer Bildschirm)",
+    hint: "Standard: erfasst den gesamten Ton des PCs (Spotify, Browser, Spiele), auch mit Kopfhörern. Bildschirm anklicken, „Systemaudio teilen“ ist vorausgewählt, Teilen. Nur der Ton wird genutzt, das Bild wird sofort verworfen. Systemtöne (Benachrichtigungen) kommen mit.",
+    open: (ac) => displayAudio(ac, "monitor"),
+  },
+  {
     id: "tab",
     label: "Browser-Tab (Tab-Audio)",
     hint: "Der Dialog öffnet direkt bei den Tabs, „Tab-Audio teilen“ ist vorausgewählt: Tab anklicken, Teilen. Digital, funktioniert auch mit Kopfhörern. Nur der Ton wird genutzt, das Bild wird sofort verworfen.",
     open: (ac) => displayAudio(ac, "browser"),
-  },
-  {
-    id: "screen",
-    label: "Ganzer Bildschirm + Systemaudio",
-    hint: "Für Desktop-Apps (Spotify, VLC, Spiele): Bildschirm wählen, „Systemaudio teilen“ an lassen, Teilen. Windows/ChromeOS. Nur der Ton wird genutzt.",
-    open: (ac) => displayAudio(ac, "monitor"),
   },
   {
     id: "device",

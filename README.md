@@ -57,11 +57,13 @@ Grenze: Die Loader-Datei selbst muss irgendwo liegen (Desktop, Lesezeichen). Der
 
 | Quelle | Dialog | Wofür |
 |---|---|---|
-| Browser-Tab | öffnet bei „Chrome-Tab“, Tab-Audio vorausgewählt: Tab anklicken, Teilen | YouTube, Spotify Web usw. |
-| Ganzer Bildschirm + Systemaudio | öffnet bei „Gesamter Bildschirm“, Systemaudio vorausgewählt | Desktop-Apps |
+| Ganzer Bildschirm + Systemaudio (Standard) | öffnet bei „Gesamter Bildschirm“, Systemaudio vorausgewählt | alles, was der PC abspielt (auch Systemtöne) |
+| Browser-Tab | öffnet bei „Chrome-Tab“, Tab-Audio vorausgewählt: Tab anklicken, Teilen | nur ein Tab, z. B. YouTube |
 | Audio-Eingang (Loopback) | einmal freigeben, danach kein Dialog | Stereomix bzw. später der S3 als USB-Audiogerät (Weg B) |
 
 Den Auswahldialog von `getDisplayMedia` verlangt Chrome bei jeder Aufnahme, keine Seite kann ihn überspringen [Sicher].
+
+Nach dem Flashen zeigt das Abzeichen neben „Verbinden“ die laufende Firmware („Firmware v3 ✓ aktuell“). Bleibt es bei „keine Antwort“, C3 kurz abziehen und wieder einstecken. Der App-Stand steht klein neben dem Titel.
 
 ## Ziel pro Gerät
 
