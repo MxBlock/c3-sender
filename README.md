@@ -17,6 +17,7 @@ Basis: `MxBlock/live-light` @ `9847886` (18.11.2026). `engine.js`, `calc.js`, `l
 | `web/` | Quellcode (Module). Alternativ per http(s)/localhost ausliefern |
 | `web/js/gateway.js` | Web Serial, COBS-Framing, Schreiben ohne Warteschlange (neuester Frame gewinnt) |
 | `web/js/devices.js` | Art-Net-Geräte: IP, Universe, Start-CH, Layout, Wiederholung, Farbreihenfolge |
+| `web/js/serialrgb.js` | Altes System: ESP am CH340/CP210x, eine Zeile `R,G,B\n` pro Frame (wie live-light „ESP (USB serial)“) |
 | `firmware/c3_artnet_gateway/` | Arduino-Sketch für den ESP32-C3 Super Mini |
 | `web/js/flash.js`, `web/vendor/esptool.js` | Firmware-Update per Web Serial (esptool-js 0.7.1, Apache-2.0) |
 | `tools/build.mjs` | `node tools/build.mjs` erzeugt `generated.js` und `dist/` neu (nur Node, keine Pakete) |
@@ -79,6 +80,19 @@ Warum nicht einfach Broadcast: Unicast an 2–5 Knoten kostet ein paar Pakete me
 Jeder Knoten übernimmt nur sein eigenes Universe. Geräte mit unterschiedlicher Kanalbelegung trennt man deshalb über das Universe (Strobe U0, WS2812 U1), nicht über die IP. Neue Knoten findet der C3 automatisch: Er schickt ~1,5 s nach dem WLAN-Beitritt ein ArtPoll, sonst alle 5 s.
 
 Die App verbindet sich automatisch, sobald der C3 eingesteckt wird. Voraussetzung: Die Seite ist offen und der Port wurde einmal freigegeben. Zu „App öffnet sich beim Einstecken“ siehe `docs/Machbarkeit_AutoOpen.pdf`.
+
+## ESP am USB-Seriell-Adapter (altes System)
+
+Panel „ESP (USB seriell)“: schreibt pro Frame `R,G,B\n` (ASCII, je 0–255), Baud Standard 115200, Farbreihenfolge Standard BGR. Gleiches Protokoll wie live-lights Ausgang „ESP (USB serial)“, die alte Firmware bleibt unverändert.
+
+| live-light (Python) | c3-sender (Browser) |
+|---|---|
+| Port „auto“ = erster CH340/CP210x | erster Klick: Auswahl zeigt nur CH340/CP210x, danach automatisch (auch beim Einstecken) |
+| Port „COM8“ eintippen | nicht möglich: Browser sehen keine COM-Namen [Sicher] |
+| 2 s warten nach dem Öffnen (ESP8266-Reset über DTR) | ebenso |
+| verwerfen, wenn die Leitung nicht nachkommt | ebenso, nur die neueste Zeile wartet |
+
+Läuft unabhängig vom C3; beide Ausgänge können gleichzeitig aktiv sein.
 
 ## Serielles Protokoll
 

@@ -263,6 +263,18 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
   </div>
 
   <div class="panel">
+    <div class="row">
+      <h2>ESP (USB seriell)</h2>
+      <label class="field"><input type="checkbox" id="ser-enabled"> senden</label>
+      <button id="ser-btn" type="button" class="btn">Verbinden</button>
+      <label class="field">Baud <input id="ser-baud" type="number" min="300" max="4000000" step="1" style="width:7em"></label>
+      <label class="field">Farbreihenf. <select id="ser-order"></select></label>
+      <span class="status" id="ser-status"></span>
+    </div>
+    <div class="hint">Altes System: schreibt pro Frame <code>R,G,B\n</code> (ASCII, je 0&ndash;255) an einen ESP am USB-Seriell-Adapter, wie live-light. Port &bdquo;auto&ldquo;: beim ersten Mal zeigt die Auswahl nur CH340-/CP210x-Adapter, danach verbindet die Seite ihn ohne Nachfrage, auch beim Einstecken. Eine COM-Nummer kann ein Browser nicht direkt öffnen. Unabhängig vom C3, beide können gleichzeitig laufen.</div>
+  </div>
+
+  <div class="panel">
     <h2>Gateway-Log</h2>
     <pre id="gw-log"></pre>
   </div>
@@ -288,7 +300,7 @@ const BUILTIN_CALCS = {
  "rave": "// Flash on every onset, then fade out. The fade speed follows the averaged\n// loudness of the passage: loud passages fade faster, quiet ones slower.\n// Quiet passages are also pushed down by a gamma curve, so weak onsets vanish\n// instead of flickering. The fade runs after the gamma curve, so \"Decay\" is\n// the half-life you actually see.\n//\n// Rave version (hardtechno, hardstyle, hardcore): while a kick/bass is\n// running, the flash follows the kick instead of all onsets, so off-beat\n// hi-hats, claps and leads do not flash in between. In breakdowns without\n// bass it falls back to all onsets (melody, vocals, risers).\n// In this music \"bass is there\" and \"the mix is dense\" go together, so the\n// bass presence alone decides; no separate density measure needed.\n//\n// v2: the kick only GATES the onsets, it no longer replaces them. The flash\n// height still comes from the onset (which peaks at every kick anyway); the\n// kick only decides whether an onset may pass. v1 used the kick height itself,\n// which a first kick after silence (bass rising from 0) normalised to 1, so\n// every later kick showed as ~0.5 and was crushed further by gamma.\n\nconst BASS_LO = 30, BASS_HI = 150; // Hz, kick + bassline\nconst BASS_ATTACK_MS = 150;        // bass hit = bass rising above its last ~150 ms\nconst BASS_LEVEL_MS = 1000;        // smoothing for \"is there bass at all\"\nconst PROFILE_MS = 60000;          // half-life of the bass \"loud-part level\" (peak hold)\nconst GATE_HOLD_MS = 40;           // gate stays open this long after a kick (onset/kick timing jitter)\n\nexport const params = {\n  decay: {\n    label: \"Decay\", value: 200, min: 0, max: 1000, step: 10, unit: \"ms\",\n    hint: \"Visible half-life of the fade at medium averaged loudness. Loud passages fade up to 2x faster, quiet ones hold up to 2x longer.\",\n  },\n  energyAvg: {\n    label: \"Energy averaging\", value: 4000, min: 0, max: 8000, step: 250, unit: \"ms\",\n    hint: \"How slowly the loudness average (which drives fade speed and gamma) follows the music. Larger = steadier, a single loud hit barely moves it.\",\n  },\n  gamma: {\n    label: \"Gamma (quiet passages)\", value: 3.4, min: 1, max: 5, step: 0.1,\n    hint: \"flash ^ gamma. Slides from 1 (loud: linear, full spread) up to this value (quiet: weak onsets crushed).\",\n  },\n  bassFocus: {\n    label: \"Kick focus\", value: 0.8, min: 0, max: 1, step: 0.05,\n    hint: \"How hard onsets between kicks are suppressed while bass is running. 0 = all onsets (original), 1 = only onsets on a kick.\",\n  },\n  gateThr: {\n    label: \"Kick threshold\", value: 0.3, min: 0.05, max: 0.9, step: 0.05,\n    hint: \"Kick value (see plot) above which the gate opens fully. Lower = more onsets pass.\",\n  },\n  hue: { label: \"Hue\", value: 280, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib }) {\n  const clamp01 = x => Math.min(1, Math.max(0, x));\n\n  const onset = lib.onset();         // 0..1, spikes when the spectrum suddenly grows\n  const loudness = lib.normalizer(); // rms relative to its own recent peak, 0..1\n  const average = lib.smoother();\n  const bassAvg = lib.smoother();\n  const bassHitNorm = lib.normalizer();\n  let light = 0;                     // already gamma-corrected (output space)\n  const gateHold = lib.follower(GATE_HOLD_MS);\n  let bassLvl = 0, bassPeak = 0;     // own smoothing from 0: a first transient cannot set the peak\n\n  return (frame, p) => {\n    const hit = onset(frame.mag);\n    const energy = loudness(frame.rms);\n\n    // Slow loudness average drives both gamma and fade speed.\n    const level = average(energy, Math.max(p.energyAvg, 1));\n    const gamma = lib.lerp(p.gamma, 1, level);\n\n    // Half-life factor 2x .. 1x .. 0.5x for level 0 .. 0.5 .. 1.\n    // Clamp to 1 ms so Decay = 0 means \"instant off\" instead of 0/0.\n    const halfLife = Math.max(p.decay * Math.pow(2, 1 - 2 * level), 1);\n\n    // -- kick: bass rising above its recent level -----------------------------\n    const bass = frame.band(BASS_LO, BASS_HI);\n    const kick = bassHitNorm(Math.max(0, bass - bassAvg(bass, BASS_ATTACK_MS)));\n\n    // -- is bass running? level relative to its loud-part level ---------------\n    bassLvl = bass + (bassLvl - bass) * lib.decay(BASS_LEVEL_MS);\n    bassPeak = Math.max(bassLvl, bassPeak * lib.decay(PROFILE_MS));\n    const bassThere = bassPeak > 0 ? clamp01((bassLvl / bassPeak - 0.15) / 0.35) : 0; // 0 below -16 dB, 1 from -6 dB\n\n    // -- gate: onsets pass on a kick, are damped between kicks ---------------\n    const gate = gateHold(clamp01(kick / Math.max(p.gateThr, 1e-3)));\n    const kickWeight = p.bassFocus * bassThere;\n    const trigger = hit * lib.lerp(1, gate, kickWeight);\n\n    light = Math.max(Math.pow(trigger, gamma), light * lib.decay(halfLife));\n\n    return {\n      light,\n      hue: p.hue,\n      plots: { onset: hit, kick, gate, \"bass there\": bassThere, \"energy avg\": level, trigger },\n    };\n  };\n}\n",
  "spectrum-color": "// Color from the spectrum: bass drives red, mids drive green, treble drives\n// blue. Shows how to return a direct { rgb } instead of brightness + hue.\n\nexport const params = {\n  lowMid:   { label: \"Bass / mid split\", value: 250, min: 60, max: 1000, step: 10, unit: \"Hz\" },\n  midHigh:  { label: \"Mid / treble split\", value: 2500, min: 500, max: 8000, step: 50, unit: \"Hz\" },\n  release:  { label: \"Release\", value: 120, min: 0, max: 1000, step: 10, unit: \"ms\" },\n  contrast: { label: \"Contrast\", value: 2, min: 0.5, max: 4, step: 0.1, hint: \"Exponent on each channel: higher = only the peaks light up.\" },\n};\n\nexport function create({ lib }) {\n  const channels = [0, 1, 2].map(() => ({ gain: lib.normalizer(8000), envelope: lib.follower() }));\n\n  return (frame, p) => {\n    const edges = [30, p.lowMid, p.midHigh, 12000];\n    const rgb = channels.map((c, i) => {\n      const level = c.gain(frame.band(edges[i], edges[i + 1]));\n      return Math.pow(c.envelope(level, p.release), p.contrast);\n    });\n    return { rgb, plots: { bass: rgb[0], mid: rgb[1], treble: rgb[2] } };\n  };\n}\n"
 };
-const APP_BUILD = {"date":"2026-12-17","hash":"2ef469a"};
+const APP_BUILD = {"date":"2026-12-18","hash":"ec00335"};
 
 return { WORKLET_SRC, BUILTIN_CALCS, APP_BUILD };
 })();
@@ -1592,7 +1604,7 @@ class Gateway {
   // A port this page was already allowed to use (no picker), else null.
   async knownPort() {
     const ports = await navigator.serial.getPorts();
-    return ports.find((p) => p.getInfo().usbVendorId === ESPRESSIF_VID) || ports[0] || null;
+    return ports.find((p) => p.getInfo().usbVendorId === ESPRESSIF_VID) || null; // never the old-system ESP's CH340/CP210x
   }
 
   async connect({ pick = true, port = null } = {}) {
@@ -1989,6 +2001,111 @@ function formatStats(text) {
 return { parseLayout, parseIp, compile, render, Devices, formatStats };
 })();
 
+// ===== serialrgb.js =====
+const __serialrgb = (() => {
+// Output to the old live-light ESP (USB serial): one ASCII line "R,G,B\n" per
+// frame, 0..255 each -- the same protocol as live-light's "ESP (USB serial)"
+// output (livelight/outputs/serial_rgb.py), so that firmware works unchanged.
+//
+// "auto" port: a browser cannot list serial ports without permission. The
+// first time, the picker shows only CH340 / CP210x adapters; after that the
+// granted port is reused without asking and reconnects when plugged in.
+
+const { store } = __store;
+const USB_SERIAL_VIDS = [0x1a86, 0x10c4]; // CH340, CP210x
+const ORDERS = ["rgb", "rbg", "grb", "gbr", "brg", "bgr"];
+const BOOT_WAIT_MS = 2000;   // an ESP8266 resets when the port opens (DTR)
+const KEEPALIVE_MS = 40;     // unchanged colour: resend 25x/s
+
+const isUsbSerial = (port) => USB_SERIAL_VIDS.includes(port.getInfo().usbVendorId);
+
+class SerialRgb {
+  constructor({ onState } = {}) {
+    this.onState = onState || (() => {});
+    this.cfg = { enabled: false, baud: 115200, order: "bgr", ...store.get("serialRgb", {}) };
+    if (!ORDERS.includes(this.cfg.order)) this.cfg.order = "bgr";
+    this.port = null;
+    this.writer = null;
+    this.readyAt = 0;
+    this.busy = false;
+    this.pending = null;
+    this.lastKey = "";
+    this.lastAt = 0;
+    this.sent = 0;
+    this.dropped = 0;
+  }
+
+  get connected() { return this.writer !== null; }
+  get ready() { return this.connected && performance.now() >= this.readyAt; }
+
+  set(key, value) {
+    this.cfg[key] = value;
+    store.set("serialRgb", this.cfg);
+    this.lastKey = "";
+  }
+
+  async knownPort() {
+    const ports = await navigator.serial.getPorts();
+    return ports.find(isUsbSerial) || null;
+  }
+
+  async connect({ pick = true, port = null } = {}) {
+    if (!("serial" in navigator)) throw new Error("Web Serial fehlt: Chrome oder Edge (Desktop) nötig");
+    if (this.port) return;
+    if (!port) port = await this.knownPort();
+    if (!port && pick) port = await navigator.serial.requestPort({ filters: USB_SERIAL_VIDS.map((usbVendorId) => ({ usbVendorId })) });
+    if (!port) return;
+    await port.open({ baudRate: this.cfg.baud | 0 || 115200 });
+    this.port = port;
+    this.writer = port.writable.getWriter();
+    this.busy = false;
+    this.pending = null;
+    this.lastKey = "";
+    this.readyAt = performance.now() + BOOT_WAIT_MS;
+    port.addEventListener("disconnect", () => this.close("USB getrennt"));
+    this.onState(true, `verbunden, ${this.cfg.baud} Baud (ESP startet, 2 s)`);
+  }
+
+  async close(reason = null) {
+    const port = this.port, writer = this.writer;
+    this.port = null; this.writer = null; this.pending = null; this.busy = false;
+    try { if (writer) { await writer.close().catch(() => {}); writer.releaseLock(); } } catch { /* gone */ }
+    try { if (port) await port.close(); } catch { /* gone */ }
+    if (port) this.onState(false, reason);
+  }
+
+  // Called once per hop with 0..255 values (like Devices.push).
+  push(r, g, b, force = false) {
+    if (!this.cfg.enabled || !this.ready) return false;
+    const now = performance.now();
+    const src = { r, g, b };
+    const o = this.cfg.order;
+    const line = `${src[o[0]]},${src[o[1]]},${src[o[2]]}\n`;
+    if (!force && line === this.lastKey && now - this.lastAt < KEEPALIVE_MS) return false;
+    this.lastKey = line;
+    this.lastAt = now;
+    this.write(new TextEncoder().encode(line));
+    return true;
+  }
+
+  // Never queue: while a write is in flight keep only the newest line. At
+  // 115200 baud one line takes ~1 ms, so this only drops on very slow links.
+  write(bytes) {
+    if (this.busy) { if (this.pending) this.dropped++; this.pending = bytes; return; }
+    this.busy = true;
+    this.sent++;
+    this.writer.write(bytes).then(() => {
+      this.busy = false;
+      const next = this.pending;
+      this.pending = null;
+      if (next && this.writer) this.write(next);
+    }, (err) => this.close(err.message));
+  }
+}
+
+return { USB_SERIAL_VIDS, isUsbSerial, SerialRgb };
+})();
+
 // ===== files.js =====
 const __files = (() => {
 // Files in the C3's flash (LittleFS), over the same USB link.
@@ -2155,6 +2272,7 @@ const { compileCalc, resolveValues } = __calc;
 const { createSpectrogram, createSpectrum, createTimeChart, seriesStyle } = __chart;
 const { Engine } = __engine;
 const { Devices } = __devices;
+const { SerialRgb, isUsbSerial } = __serialrgb;
 const { Gateway, packet, wifiPacket, CMD } = __gateway;
 const { fileInfo, uploadFile } = __files;
 const { flashAvailable, flashFirmware, latestFirmware, reportedVersion } = __flash;
@@ -2175,10 +2293,17 @@ let testTimer = null;
 
 const gateway = new Gateway({ onMessage: onGatewayMessage, onState: onGatewayState });
 const devices = new Devices($("devices"), gateway);
+const serialRgb = new SerialRgb({ onState: onSerialState });
+
+// Every light frame goes to the Art-Net devices (via the C3) and the serial ESP.
+function pushAll(r, g, b, strobe = 0, force = false) {
+  serialRgb.push(r, g, b, force);
+  return devices.push(r, g, b, strobe, force);
+}
 
 engine.onOutput = (r, g, b) => {
   light.r = r; light.g = g; light.b = b;
-  if (testTimer === null) devices.push(Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), 0);
+  if (testTimer === null) pushAll(Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), 0);
 };
 
 const setStatus = (el, text, isError = false) => {
@@ -2201,7 +2326,7 @@ const feed = new AudioFeed({
     $("loop-btn").disabled = !engine.hops;
     setLooping(false);
     setStatus($("input-status"), reason || "stopped", Boolean(reason));
-    devices.push(0, 0, 0, 0, true);
+    pushAll(0, 0, 0, 0, true);
   },
 });
 
@@ -2914,11 +3039,11 @@ $("test-btn").addEventListener("click", () => {
     testTimer = null;
     btn.textContent = "Testblitz";
     btn.classList.remove("active");
-    devices.push(0, 0, 0, 0, true);
+    pushAll(0, 0, 0, 0, true);
     return;
   }
   let on = false;
-  const flash = () => { on = !on; const v = on ? 255 : 0; devices.push(v, v, v, v, true); };
+  const flash = () => { on = !on; const v = on ? 255 : 0; pushAll(v, v, v, v, true); };
   btn.textContent = "Testblitz stoppen";
   btn.classList.add("active");
   flash();
@@ -2951,10 +3076,49 @@ async function init() {
   // a restart) while the page is open.
   if (Gateway.supported) {
     navigator.serial.addEventListener("connect", (ev) => {
+      if (isUsbSerial(ev.target)) {           // CH340/CP210x: the old-system ESP, not the C3
+        if (!serialRgb.connected && serialRgb.cfg.enabled) setTimeout(() => serialRgb.connect({ port: ev.target, pick: false }).catch((err) => onSerialState(false, err.message)), 300);
+        return;
+      }
       if (!gateway.connected && !gateway.hold) setTimeout(() => gateway.connect({ port: ev.target }).catch((err) => log("Auto-Verbinden: " + err.message)), 300);
     });
     if (await gateway.knownPort()) gateway.connect({ pick: false }).catch(() => {});
+    if (serialRgb.cfg.enabled && await serialRgb.knownPort()) serialRgb.connect({ pick: false }).catch((err) => onSerialState(false, err.message));
   }
+}
+
+// ---------------------------------------------------------------------------
+// Old-system ESP over USB serial ("R,G,B\n")
+// ---------------------------------------------------------------------------
+
+function onSerialState(connected, text) {
+  $("ser-btn").textContent = connected ? "Trennen" : "Verbinden";
+  $("ser-btn").classList.toggle("active", connected);
+  setStatus($("ser-status"), text || (connected ? "verbunden" : "getrennt"), !connected && Boolean(text) && text !== "getrennt");
+  if (text) log("ESP seriell: " + text);
+}
+{
+  const order = $("ser-order");
+  for (const o of ["rgb", "rbg", "grb", "gbr", "brg", "bgr"]) order.add(new Option(o.toUpperCase(), o));
+  order.value = serialRgb.cfg.order;
+  $("ser-baud").value = serialRgb.cfg.baud;
+  $("ser-enabled").checked = serialRgb.cfg.enabled;
+  order.addEventListener("change", () => serialRgb.set("order", order.value));
+  $("ser-enabled").addEventListener("change", (e) => serialRgb.set("enabled", e.target.checked));
+  $("ser-baud").addEventListener("change", async (e) => {
+    serialRgb.set("baud", Math.max(300, Math.min(4000000, e.target.value | 0)) || 115200);
+    e.target.value = serialRgb.cfg.baud;
+    if (serialRgb.connected) { const port = serialRgb.port; await serialRgb.close(); serialRgb.connect({ port }).catch((err) => onSerialState(false, err.message)); }
+  });
+  $("ser-btn").addEventListener("click", async () => {
+    if (serialRgb.connected) { await serialRgb.close("getrennt"); return; }
+    try {
+      await serialRgb.connect({ pick: true });
+      if (!serialRgb.cfg.enabled) { serialRgb.set("enabled", true); $("ser-enabled").checked = true; }
+    } catch (err) {
+      if (err.name !== "NotFoundError") onSerialState(false, err.message); // NotFoundError = picker cancelled
+    }
+  });
 }
 
 init();

@@ -26,8 +26,14 @@ await page.evaluateOnNewDocument(() => {
     open: async () => {}, close: async () => {}, setSignals: async (s) => { window.__signals = s; },
     getInfo: () => ({ usbVendorId: 0x303a }), addEventListener() {},
   };
+  window.__serWritten = [];
+  const serPort = {   // old-system ESP behind a CH340
+    writable: new WritableStream({ write(chunk) { window.__serWritten.push(...chunk); } }),
+    open: async (o) => { window.__serBaud = o.baudRate; }, close: async () => {},
+    getInfo: () => ({ usbVendorId: 0x1a86 }), addEventListener() {},
+  };
   const serial = new EventTarget();
-  serial.requestPort = async () => port;
+  serial.requestPort = async (o) => (o.filters.some((f) => f.usbVendorId === 0x1a86) ? serPort : port);
   serial.getPorts = async () => [];
   Object.defineProperty(navigator, "serial", { value: serial });
   window.__emit = (s) => emit(s);
@@ -105,6 +111,17 @@ assert.deepEqual([...ips], ["192.168.4.2"]);
 await page.evaluate(() => window.__emit('{"t":"gone","ip":"192.168.4.2"}\n'));
 await new Promise((r) => setTimeout(r, 100));
 assert.ok(!(await page.$eval("#nodes", (el) => el.textContent)).includes("192.168.4.2"), "gone removes the node");
+// old-system ESP over USB serial: "R,G,B\n" lines, BGR by default, after the 2 s boot wait
+await page.click("#ser-btn");
+await page.waitForFunction(() => document.querySelector("#ser-btn").classList.contains("active"));
+assert.equal(await page.$eval("#ser-order", (el) => el.value), "bgr", "default colour order BGR");
+await new Promise((r) => setTimeout(r, 3000));
+const serText = await page.evaluate(() => new TextDecoder().decode(new Uint8Array(window.__serWritten)));
+const serLines = serText.split("\n").filter(Boolean);
+console.log("serial lines:", serLines.length, serLines.slice(-3), "baud", await page.evaluate(() => window.__serBaud));
+assert.ok(serLines.length > 15, "serial ESP gets frames");
+assert.ok(serLines.every((l) => /^\d{1,3},\d{1,3},\d{1,3}$/.test(l)), "format R,G,B");
+assert.equal(await page.evaluate(() => window.__serBaud), 115200);
 assert.equal(errors.length, 0, "no page errors");
 await browser.close();
 console.log("OK");

@@ -135,6 +135,18 @@
   </div>
 
   <div class="panel">
+    <div class="row">
+      <h2>ESP (USB seriell)</h2>
+      <label class="field"><input type="checkbox" id="ser-enabled"> senden</label>
+      <button id="ser-btn" type="button" class="btn">Verbinden</button>
+      <label class="field">Baud <input id="ser-baud" type="number" min="300" max="4000000" step="1" style="width:7em"></label>
+      <label class="field">Farbreihenf. <select id="ser-order"></select></label>
+      <span class="status" id="ser-status"></span>
+    </div>
+    <div class="hint">Altes System: schreibt pro Frame <code>R,G,B\n</code> (ASCII, je 0&ndash;255) an einen ESP am USB-Seriell-Adapter, wie live-light. Port &bdquo;auto&ldquo;: beim ersten Mal zeigt die Auswahl nur CH340-/CP210x-Adapter, danach verbindet die Seite ihn ohne Nachfrage, auch beim Einstecken. Eine COM-Nummer kann ein Browser nicht direkt öffnen. Unabhängig vom C3, beide können gleichzeitig laufen.</div>
+  </div>
+
+  <div class="panel">
     <h2>Gateway-Log</h2>
     <pre id="gw-log"></pre>
   </div>

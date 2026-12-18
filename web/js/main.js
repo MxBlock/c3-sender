@@ -15,6 +15,7 @@ import { compileCalc, resolveValues } from "./calc.js";
 import { createSpectrogram, createSpectrum, createTimeChart, seriesStyle } from "./chart.js";
 import { Engine } from "./engine.js";
 import { Devices } from "./devices.js";
+import { SerialRgb, isUsbSerial } from "./serialrgb.js";
 import { Gateway, packet, wifiPacket, CMD } from "./gateway.js";
 import { fileInfo, uploadFile } from "./files.js";
 import { flashAvailable, flashFirmware, latestFirmware, reportedVersion } from "./flash.js";
@@ -36,10 +37,17 @@ let testTimer = null;
 
 const gateway = new Gateway({ onMessage: onGatewayMessage, onState: onGatewayState });
 const devices = new Devices($("devices"), gateway);
+const serialRgb = new SerialRgb({ onState: onSerialState });
+
+// Every light frame goes to the Art-Net devices (via the C3) and the serial ESP.
+function pushAll(r, g, b, strobe = 0, force = false) {
+  serialRgb.push(r, g, b, force);
+  return devices.push(r, g, b, strobe, force);
+}
 
 engine.onOutput = (r, g, b) => {
   light.r = r; light.g = g; light.b = b;
-  if (testTimer === null) devices.push(Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), 0);
+  if (testTimer === null) pushAll(Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), 0);
 };
 
 const setStatus = (el, text, isError = false) => {
@@ -62,7 +70,7 @@ const feed = new AudioFeed({
     $("loop-btn").disabled = !engine.hops;
     setLooping(false);
     setStatus($("input-status"), reason || "stopped", Boolean(reason));
-    devices.push(0, 0, 0, 0, true);
+    pushAll(0, 0, 0, 0, true);
   },
 });
 
@@ -775,11 +783,11 @@ $("test-btn").addEventListener("click", () => {
     testTimer = null;
     btn.textContent = "Testblitz";
     btn.classList.remove("active");
-    devices.push(0, 0, 0, 0, true);
+    pushAll(0, 0, 0, 0, true);
     return;
   }
   let on = false;
-  const flash = () => { on = !on; const v = on ? 255 : 0; devices.push(v, v, v, v, true); };
+  const flash = () => { on = !on; const v = on ? 255 : 0; pushAll(v, v, v, v, true); };
   btn.textContent = "Testblitz stoppen";
   btn.classList.add("active");
   flash();
@@ -812,10 +820,49 @@ async function init() {
   // a restart) while the page is open.
   if (Gateway.supported) {
     navigator.serial.addEventListener("connect", (ev) => {
+      if (isUsbSerial(ev.target)) {           // CH340/CP210x: the old-system ESP, not the C3
+        if (!serialRgb.connected && serialRgb.cfg.enabled) setTimeout(() => serialRgb.connect({ port: ev.target, pick: false }).catch((err) => onSerialState(false, err.message)), 300);
+        return;
+      }
       if (!gateway.connected && !gateway.hold) setTimeout(() => gateway.connect({ port: ev.target }).catch((err) => log("Auto-Verbinden: " + err.message)), 300);
     });
     if (await gateway.knownPort()) gateway.connect({ pick: false }).catch(() => {});
+    if (serialRgb.cfg.enabled && await serialRgb.knownPort()) serialRgb.connect({ pick: false }).catch((err) => onSerialState(false, err.message));
   }
+}
+
+// ---------------------------------------------------------------------------
+// Old-system ESP over USB serial ("R,G,B\n")
+// ---------------------------------------------------------------------------
+
+function onSerialState(connected, text) {
+  $("ser-btn").textContent = connected ? "Trennen" : "Verbinden";
+  $("ser-btn").classList.toggle("active", connected);
+  setStatus($("ser-status"), text || (connected ? "verbunden" : "getrennt"), !connected && Boolean(text) && text !== "getrennt");
+  if (text) log("ESP seriell: " + text);
+}
+{
+  const order = $("ser-order");
+  for (const o of ["rgb", "rbg", "grb", "gbr", "brg", "bgr"]) order.add(new Option(o.toUpperCase(), o));
+  order.value = serialRgb.cfg.order;
+  $("ser-baud").value = serialRgb.cfg.baud;
+  $("ser-enabled").checked = serialRgb.cfg.enabled;
+  order.addEventListener("change", () => serialRgb.set("order", order.value));
+  $("ser-enabled").addEventListener("change", (e) => serialRgb.set("enabled", e.target.checked));
+  $("ser-baud").addEventListener("change", async (e) => {
+    serialRgb.set("baud", Math.max(300, Math.min(4000000, e.target.value | 0)) || 115200);
+    e.target.value = serialRgb.cfg.baud;
+    if (serialRgb.connected) { const port = serialRgb.port; await serialRgb.close(); serialRgb.connect({ port }).catch((err) => onSerialState(false, err.message)); }
+  });
+  $("ser-btn").addEventListener("click", async () => {
+    if (serialRgb.connected) { await serialRgb.close("getrennt"); return; }
+    try {
+      await serialRgb.connect({ pick: true });
+      if (!serialRgb.cfg.enabled) { serialRgb.set("enabled", true); $("ser-enabled").checked = true; }
+    } catch (err) {
+      if (err.name !== "NotFoundError") onSerialState(false, err.message); // NotFoundError = picker cancelled
+    }
+  });
 }
 
 init();
