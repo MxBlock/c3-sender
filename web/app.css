@@ -126,3 +126,7 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
 .compare-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .compare-meta .value { font-variant-numeric: tabular-nums; font-size: 1.2em; }
 .compare-meta .error { color: #e06c5a; font-size: 0.85em; overflow-wrap: anywhere; }
+
+/* Farbe vom Bildschirm */
+.sc-swatch { display: inline-block; width: 1.6em; height: 1.6em; border-radius: 4px; border: 1px solid #555; background: #222; vertical-align: middle; }
+.sc-preview { display: block; max-width: 480px; width: 100%; margin-top: 8px; border-radius: 6px; cursor: crosshair; border: 1px solid #333; }

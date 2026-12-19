@@ -19,13 +19,13 @@ export const INPUTS = [
   {
     id: "screen",
     label: "Systemaudio (ganzer Bildschirm)",
-    hint: "Standard: erfasst den gesamten Ton des PCs (Spotify, Browser, Spiele), auch mit Kopfhörern. Bildschirm anklicken, „Systemaudio teilen“ ist vorausgewählt, Teilen. Nur der Ton wird genutzt, das Bild wird sofort verworfen. Systemtöne (Benachrichtigungen) kommen mit.",
+    hint: "Standard: erfasst den gesamten Ton des PCs (Spotify, Browser, Spiele), auch mit Kopfhörern. Bildschirm anklicken, „Systemaudio teilen“ ist vorausgewählt, Teilen. Vom Bild wird nur bei „Farbe vom Bildschirm“ ein Messpunkt gelesen, nichts verlässt die Seite. Systemtöne (Benachrichtigungen) kommen mit.",
     open: (ac) => displayAudio(ac, "monitor"),
   },
   {
     id: "tab",
     label: "Browser-Tab (Tab-Audio)",
-    hint: "Der Dialog öffnet direkt bei den Tabs, „Tab-Audio teilen“ ist vorausgewählt: Tab anklicken, Teilen. Digital, funktioniert auch mit Kopfhörern. Nur der Ton wird genutzt, das Bild wird sofort verworfen.",
+    hint: "Der Dialog öffnet direkt bei den Tabs, „Tab-Audio teilen“ ist vorausgewählt: Tab anklicken, Teilen. Digital, funktioniert auch mit Kopfhörern. Vom Bild wird nur bei „Farbe vom Bildschirm“ ein Messpunkt gelesen.",
     open: (ac) => displayAudio(ac, "browser"),
   },
   {
@@ -81,7 +81,8 @@ async function displayAudio(ac, surface) {
     throw new Error("dieser Browser kann keine Tab-/Bildschirm-Audioaufnahme (getDisplayMedia): Chrome oder Edge am Desktop verwenden");
   }
   const stream = await navigator.mediaDevices.getDisplayMedia({
-    video: { displaySurface: surface, frameRate: 1, width: 320, height: 180 },
+    // The picture is kept (2 fps, small) only for "Farbe vom Bildschirm".
+    video: { displaySurface: surface, frameRate: 2, width: { max: 960 }, height: { max: 540 } },
     audio: { ...RAW_AUDIO, suppressLocalAudioPlayback: false },
     systemAudio: "include",
     selfBrowserSurface: "exclude",
@@ -96,8 +97,9 @@ async function displayAudio(ac, surface) {
       ? "kein Ton in der Freigabe: einen Tab wählen und „Tab-Audio teilen“ anlassen"
       : "kein Ton in der Freigabe: „Systemaudio teilen“ anlassen (geht nur bei „Gesamter Bildschirm“)");
   }
-  for (const t of stream.getVideoTracks()) t.stop(); // audio only
-  return streamInput(ac, stream, track);
+  const input = streamInput(ac, stream, track);
+  input.video = stream.getVideoTracks()[0] || null;   // read by screencolor.js, stopped with the input
+  return input;
 }
 
 function streamInput(ac, stream, track) {

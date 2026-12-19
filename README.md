@@ -86,6 +86,10 @@ Dieselbe Firmware (`firmware/c3_artnet_gateway`, ab v9), für den ESP32-S3 gebau
 - Sendeleistung 13 dBm statt 8,5 dBm (PCB-Antenne, kein Super-Mini-Problem) [Vermutung].
 - Noch nicht drin: USB-Audio (UAC, Weg B), WebUSB-Landing-Page, MSC-Laufwerk, SD-Karte. Dafür muss der S3 auf TinyUSB umschalten. Dann meldet er sich im Download-Modus als anderes USB-Gerät, der Browser-Flasher braucht also eine zweite Port-Freigabe.
 
+## Farbe vom Bildschirm
+
+Schalter unter der Audioquelle (nur bei Bildschirm- oder Tab-Aufnahme). Die Aufnahme behält dafür ein kleines Bild (2 fps). Im Vorschaubild einen Messpunkt anklicken, z. B. den Hintergrund von Spotifys „Now playing“-Ansicht, der pro Song die Farbe wechselt. Farbton und Sättigung kommen dann vom Bildschirm, die Helligkeit weiter aus der Berechnung; ein Farbwechsel wird über 0,8 s überblendet. Das Bild bleibt in der Seite. Testblitz bleibt weiß.
+
 ## Ziel pro Gerät
 
 | Ziel | Was der C3 macht | Wann |

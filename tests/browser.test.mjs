@@ -36,6 +36,20 @@ await page.evaluateOnNewDocument(() => {
   serial.requestPort = async (o) => (o.filters.some((f) => f.usbVendorId === 0x1a86) ? serPort : port);
   serial.getPorts = async () => [];
   Object.defineProperty(navigator, "serial", { value: serial });
+  // screen share mock: a pulsing tone + a solid teal picture (Spotify-like background)
+  navigator.mediaDevices.getDisplayMedia = async () => {
+    const ac = new AudioContext();
+    const dst = ac.createMediaStreamDestination();
+    const buf = ac.createBuffer(1, ac.sampleRate / 2, ac.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.exp(-i / 2000) * Math.sin(i / 20);   // kick twice a second
+    const src = ac.createBufferSource(); src.buffer = buf; src.loop = true; src.connect(dst); src.start();
+    const cv = document.createElement("canvas"); cv.width = 320; cv.height = 180;
+    const c = cv.getContext("2d");
+    const paint = () => { c.fillStyle = "rgb(20,150,140)"; c.fillRect(0, 0, 320, 180); };
+    paint(); setInterval(paint, 200);
+    const video = cv.captureStream(5).getVideoTracks()[0];
+    return new MediaStream([dst.stream.getAudioTracks()[0], video]);
+  };
   window.__emit = (s) => emit(s);
 });
 
@@ -122,6 +136,31 @@ console.log("serial lines:", serLines.length, serLines.slice(-3), "baud", await 
 assert.ok(serLines.length > 15, "serial ESP gets frames");
 assert.ok(serLines.every((l) => /^\d{1,3},\d{1,3},\d{1,3}$/.test(l)), "format R,G,B");
 assert.equal(await page.evaluate(() => window.__serBaud), 115200);
+assert.equal(errors.length, 0, "no page errors");
+
+// "Farbe vom Bildschirm": screen share, toggle on -> light takes the picture's hue
+await page.click("#start-btn");                               // stop test signal
+await page.select("#input-select", "screen");
+assert.equal(await page.$eval("#sc-row", (el) => el.hidden), false, "toggle shown for screen capture");
+await page.click("#sc-enabled");
+await page.click("#start-btn");
+await new Promise((r) => setTimeout(r, 2500));
+const sc = await page.evaluate(() => ({
+  swatch: document.querySelector("#sc-swatch").style.background,
+  preview: !document.querySelector("#sc-preview").hidden,
+  status: document.querySelector("#input-status").textContent,
+}));
+console.log("screen colour:", sc);
+assert.ok(sc.preview, "preview visible");
+const m = sc.swatch.match(/\d+/g).map(Number);
+assert.ok(m[0] < 60 && m[1] > 230 && m[2] > 200, "swatch = teal at full brightness");
+await page.evaluate(() => { window.__serWritten.length = 0; });
+await new Promise((r) => setTimeout(r, 1500));
+const tinted = (await page.evaluate(() => new TextDecoder().decode(new Uint8Array(window.__serWritten)))).split("\n").filter(Boolean)
+  .map((l) => l.split(",").map(Number)).filter(([b, g, r]) => g > 40);   // BGR order
+console.log("tinted lines:", tinted.length, tinted.slice(0, 3));
+assert.ok(tinted.length > 0, "light is on");
+assert.ok(tinted.every(([b, g, r]) => r < g * 0.25 && b > g * 0.8), "light has the screen hue (teal), not the calc hue");
 assert.equal(errors.length, 0, "no page errors");
 await browser.close();
 console.log("OK");

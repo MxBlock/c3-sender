@@ -16,6 +16,7 @@ import { createSpectrogram, createSpectrum, createTimeChart, seriesStyle } from 
 import { Engine } from "./engine.js";
 import { Devices } from "./devices.js";
 import { SerialRgb, isUsbSerial } from "./serialrgb.js";
+import { ScreenColor } from "./screencolor.js";
 import { Gateway, packet, wifiPacket, CMD } from "./gateway.js";
 import { fileInfo, uploadFile } from "./files.js";
 import { flashAvailable, flashFirmware, latestFirmware, reportedVersion } from "./flash.js";
@@ -45,7 +46,11 @@ function pushAll(r, g, b, strobe = 0, force = false) {
   return devices.push(r, g, b, strobe, force);
 }
 
+const screenColor = new ScreenColor({ preview: $("sc-preview"), swatch: $("sc-swatch"), onChange: updateScreenColorUi });
+
 engine.onOutput = (r, g, b) => {
+  const tinted = screenColor.apply(r, g, b);   // "Farbe vom Bildschirm": hue from the screen, brightness from the calc
+  if (tinted) [r, g, b] = tinted;
   light.r = r; light.g = g; light.b = b;
   if (testTimer === null) pushAll(Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), 0);
 };
@@ -71,6 +76,7 @@ const feed = new AudioFeed({
     setLooping(false);
     setStatus($("input-status"), reason || "stopped", Boolean(reason));
     pushAll(0, 0, 0, 0, true);
+    screenColor.detach();
   },
 });
 
@@ -87,6 +93,7 @@ async function updateInputFields() {
   store.set("input", id);
   $("input-hint").textContent = INPUTS.find((i) => i.id === id).hint;
   $("device-field").hidden = id !== "device";
+  updateScreenColorUi();
   $("file-field").hidden = id !== "file";
   if (id === "device") await fillDevices();
 }
@@ -114,6 +121,7 @@ $("start-btn").addEventListener("click", async () => {
     return;
   }
   if (!feed.running) return;
+  screenColor.attach(feed.input && feed.input.video);
   engine.setSampleRate(feed.sampleRate);
   $("start-btn").textContent = "Stop";
   $("start-btn").classList.add("active");
@@ -864,5 +872,20 @@ function onSerialState(connected, text) {
     }
   });
 }
+
+// ---------------------------------------------------------------------------
+// Farbe vom Bildschirm
+// ---------------------------------------------------------------------------
+
+function updateScreenColorUi() {
+  const capture = ["screen", "tab"].includes(inputSelect.value);
+  $("sc-row").hidden = !capture;
+  $("sc-enabled").checked = screenColor.enabled;
+  $("sc-preview").hidden = !(capture && screenColor.enabled && screenColor.video);
+  setStatus($("sc-status"), !screenColor.enabled ? "" : screenColor.video
+    ? "Messpunkt im Vorschaubild anklicken (z. B. Spotify-Hintergrund). Helligkeit kommt weiter aus der Berechnung."
+    : "greift nach „Start“ mit Bildschirm- oder Tab-Aufnahme");
+}
+$("sc-enabled").addEventListener("change", (e) => { screenColor.setEnabled(e.target.checked); if (e.target.checked) screenColor.sample(); });
 
 init();
