@@ -583,7 +583,7 @@ function onGatewayState(connected, reason) {
   clearTimeout(helloTimer);
   gwInfo = null;
   showFirmware("waiting");
-  if (connected) helloTimer = setTimeout(() => { if (!gwInfo) { showFirmware("silent"); log("Firmware antwortet nicht (kein hello). C3 ab- und anstecken oder Firmware flashen."); } }, 3000);
+  if (connected) helloTimer = setTimeout(() => { if (!gwInfo) { showFirmware("silent"); log("Firmware antwortet nicht (kein hello). Gateway ab- und anstecken oder Firmware flashen."); } }, 3000);
   gwBtn.textContent = connected ? "Verbunden · trennen" : "Verbinden";
   gwBtn.classList.toggle("active", connected);
   $("poll-btn").disabled = !connected;
@@ -618,7 +618,7 @@ function onGatewayMessage(msg) {
       break;
     case "gw": {
       const s = gateway.stats;
-      $("gw-live").textContent = `C3: ${msg.in} Pakete/s von USB, ${msg.out} Art-Net/s gesendet` +
+      $("gw-live").textContent = `Gateway: ${msg.in} Pakete/s von USB, ${msg.out} Art-Net/s gesendet` +
         (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
         (msg.nonode ? `, ${msg.nonode} per Broadcast (noch kein Knoten gefunden)` : "") +
         (msg.nodes != null ? `, ${msg.nodes} Knoten` : "") +
@@ -662,7 +662,7 @@ $("wifi-save").addEventListener("click", () => {
   gateway.send(wifiPacket(cfg), true);
   $("wifi-pass").value = "";
   $("wifi-form").hidden = true;
-  log(`WLAN-Einstellungen gesendet (${cfg.mode}, „${cfg.ssid}“), C3 startet neu`);
+  log(`WLAN-Einstellungen gesendet (${cfg.mode}, „${cfg.ssid}“), Gateway startet neu`);
 });
 
 // ---- firmware update (hosted version only) ----
@@ -681,7 +681,7 @@ function showFirmware(state) {
   if (state === "silent") {
     el.textContent = "Firmware: keine Antwort";
     el.classList.add("bad");
-    el.title = "Der Port ist offen, aber die Firmware meldet sich nicht. C3 einmal ab- und wieder anstecken. Hilft das nicht: Firmware flashen.";
+    el.title = "Der Port ist offen, aber die Firmware meldet sich nicht. Gateway einmal ab- und wieder anstecken. Hilft das nicht: Firmware flashen.";
     return;
   }
   const v = reportedVersion(gwInfo);
@@ -700,11 +700,11 @@ function updateFirmwareButton() {
   const outdated = current !== null && current < fwLatest.version;
   btn.textContent = outdated ? `Firmware-Update v${current} → v${fwLatest.version}` : `Firmware v${fwLatest.version} flashen…`;
   btn.classList.toggle("active", outdated);
-  btn.title = "Schreibt die Gateway-Firmware per USB auf den C3. WLAN-Einstellungen bleiben erhalten.";
+  btn.title = "Schreibt die Gateway-Firmware per USB auf das Gateway (C3 oder S3, wird erkannt). WLAN-Einstellungen bleiben erhalten.";
 }
 
 $("fw-btn").addEventListener("click", async () => {
-  if (!fwLatest || !confirm(`Firmware v${fwLatest.version} auf den ESP32-C3 schreiben?\nDauert ~20 s, WLAN-Einstellungen bleiben erhalten.`)) return;
+  if (!fwLatest || !confirm(`Firmware v${fwLatest.version} auf das Gateway schreiben?\nDer Chip (ESP32-C3 oder T-Dongle-S3) wird erkannt.\nDauert ~20 s, WLAN-Einstellungen bleiben erhalten.`)) return;
   const btn = $("fw-btn"), bar = $("fw-progress");
   btn.disabled = true;
   bar.hidden = false;
@@ -720,7 +720,7 @@ $("fw-btn").addEventListener("click", async () => {
       setStatus($("gw-status"), `Firmware v${fwLatest.version} läuft ✓`);
       log(`Firmware-Update erfolgreich: v${fwLatest.version} läuft`);
     } else {
-      setStatus($("gw-status"), "Geschrieben, aber die neue Firmware meldet sich nicht: C3 einmal ab- und wieder anstecken", true);
+      setStatus($("gw-status"), "Geschrieben, aber die neue Firmware meldet sich nicht: Gateway einmal ab- und wieder anstecken", true);
     }
   } catch (err) {
     setStatus($("gw-status"), "Flashen fehlgeschlagen: " + (err.message || err), true);

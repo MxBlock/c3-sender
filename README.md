@@ -18,7 +18,7 @@ Basis: `MxBlock/live-light` @ `9847886` (18.11.2026). `engine.js`, `calc.js`, `l
 | `web/js/gateway.js` | Web Serial, COBS-Framing, Schreiben ohne Warteschlange (neuester Frame gewinnt) |
 | `web/js/devices.js` | Art-Net-Geräte: IP, Universe, Start-CH, Layout, Wiederholung, Farbreihenfolge |
 | `web/js/serialrgb.js` | Altes System: ESP am CH340/CP210x, eine Zeile `R,G,B\n` pro Frame (wie live-light „ESP (USB serial)“) |
-| `firmware/c3_artnet_gateway/` | Arduino-Sketch für den ESP32-C3 Super Mini |
+| `firmware/c3_artnet_gateway/` | Arduino-Sketch für ESP32-C3 Super Mini und LILYGO T-Dongle-S3 (`board_tdongle.h`) |
 | `web/js/flash.js`, `web/vendor/esptool.js` | Firmware-Update per Web Serial (esptool-js 0.7.1, Apache-2.0) |
 | `tools/build.mjs` | `node tools/build.mjs` erzeugt `generated.js` und `dist/` neu (nur Node, keine Pakete) |
 | `tools/build_firmware.sh` | Firmware → `firmware/build/*.bin` (arduino-cli), Grundlage für den Browser-Flasher |
@@ -67,6 +67,24 @@ Den Auswahldialog von `getDisplayMedia` verlangt Chrome bei jeder Aufnahme, kein
 Nach dem Flashen zeigt das Abzeichen neben „Verbinden“ die laufende Firmware („Firmware v3 ✓ aktuell“). Bleibt es bei „keine Antwort“, C3 kurz abziehen und wieder einstecken. Der App-Stand steht klein neben dem Titel.
 
 **WLAN-Passwort:** Die Firmware von GitHub enthält kein echtes Passwort (keine `secrets.h` im öffentlichen Repo), der C3 startet mit dem Platzhalter `change-me-too`. Einmal unter „WLAN…“ das Passwort der Knoten eintragen, es bleibt im NVS und übersteht spätere Updates. Solange der Platzhalter aktiv ist, warnt die Gateway-Zeile. Typisches Symptom sonst: 0 Knoten und „Sendefehler, errno 12“, weil der Knoten gar nicht im WLAN ist. Die Statuszeile listet die IPs der verbundenen WLAN-Clients.
+
+## LILYGO T-Dongle-S3 als Gateway
+
+Dieselbe Firmware (`firmware/c3_artnet_gateway`, ab v9), für den ESP32-S3 gebaut. Protokoll, App und WLAN-Einstellungen sind identisch, der Dongle ersetzt den C3 1:1.
+
+| Teil | Pins | Funktion |
+|---|---|---|
+| USB-A-Stecker | USB-Serial-JTAG („Hardware CDC“) | Web Serial + Browser-Flasher wie beim C3, keine BOOT-Taste nötig |
+| Display ST7735 0,96″ 160×80 | MOSI 3, SCLK 5, CS 4, DC 2, RST 1, BL 38 (low = an) | Seite 1: Modus/SSID, IP, **Knotenzahl groß**, Clients, Pakete/s, Warnung bei Platzhalter-Passwort. Seite 2: Knoten-IPs |
+| APA102-LED | Daten 40, Takt 39 | grün = DMX läuft · blau = Knoten da, kein Browser · gelb = noch kein Knoten · rot = WLAN-Passwort ist Platzhalter |
+| BOOT-Taste | GPIO0 | kurz drücken: Seite wechseln |
+
+- Das Display zeichnet ein Task auf Kern 0 mit niedriger Priorität in einen RAM-Puffer (25 KB) und schiebt ihn als Block raus. Die Gateway-Schleife auf Kern 1 wartet nie auf SPI, das Licht bekommt also keine zusätzliche Latenz [Wahrscheinlich].
+- Flashen: in der gehosteten App **Firmware… flashen**. esptool-js meldet den Chip, die App nimmt automatisch den S3-Build (`firmware/s3/`). Ein Gerät, das nicht C3 oder S3 ist, wird abgelehnt.
+- Arduino IDE: „ESP32S3 Dev Module“, *USB Mode: Hardware CDC and JTAG*, *USB CDC On Boot: Enabled*. Bibliotheken „Adafruit ST7735 and ST7789 Library“ + „Adafruit GFX Library“.
+- Steht das Bild auf dem Kopf: `LCD_ROTATION` in `board_tdongle.h` von 3 auf 1.
+- Sendeleistung 13 dBm statt 8,5 dBm (PCB-Antenne, kein Super-Mini-Problem) [Vermutung].
+- Noch nicht drin: USB-Audio (UAC, Weg B), WebUSB-Landing-Page, MSC-Laufwerk, SD-Karte. Dafür muss der S3 auf TinyUSB umschalten. Dann meldet er sich im Download-Modus als anderes USB-Gerät, der Browser-Flasher braucht also eine zweite Port-Freigabe.
 
 ## Ziel pro Gerät
 

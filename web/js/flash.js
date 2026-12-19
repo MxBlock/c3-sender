@@ -5,8 +5,10 @@
 // boot_app0 and app at their own addresses -- never one merged image, which
 // would erase the NVS in between (Wi-Fi settings).
 //
-// The C3's USB-Serial-JTAG is put into download mode by esptool-js itself
-// (UsbJtagSerialReset), no BOOT button needed.
+// The C3's and the S3's USB-Serial-JTAG is put into download mode by esptool-js
+// itself (UsbJtagSerialReset), no BOOT button needed. The manifest carries one
+// build per chip ("builds"); the chip esptool-js detects picks the files. The
+// top-level "files" stay the C3 build, so older app versions keep working.
 
 const ESPRESSIF_VID = 0x303a;
 
@@ -31,14 +33,24 @@ export function reportedVersion(hello) {
 
 // gateway: the app's Gateway (is closed and held while flashing).
 // log(text), progress(0..1)
-export async function flashFirmware({ gateway, manifest, log, progress }) {
+// Files for a chip name as esptool-js reports it ("ESP32-S3 (QFN56) …").
+export function filesForChip(manifest, chip) {
+  for (const [name, build] of Object.entries(manifest.builds || {}))
+    if (chip.toUpperCase().startsWith(name.toUpperCase())) return build.files;
+  return /^ESP32-C3/i.test(chip) ? manifest.files : null;
+}
+
+async function fetchFiles(files, log, version) {
   const base = new URL("firmware/", document.baseURI);
-  log(`Lade Firmware v${manifest.version} (${manifest.files.length} Dateien)…`);
-  const fileArray = await Promise.all(manifest.files.map(async (f) => {
+  log(`Lade Firmware v${version} (${files.length} Dateien)…`);
+  return Promise.all(files.map(async (f) => {
     const resp = await fetch(new URL(f.file, base), { cache: "no-cache" });
     if (!resp.ok) throw new Error(`${f.file}: HTTP ${resp.status}`);
     return { address: f.address, data: new Uint8Array(await resp.arrayBuffer()) };
   }));
+}
+
+export async function flashFirmware({ gateway, manifest, log, progress }) {
   const { ESPLoader, Transport } = await import(new URL("vendor/esptool.js", document.baseURI).href);
 
   let port = gateway.port;
@@ -56,7 +68,9 @@ export async function flashFirmware({ gateway, manifest, log, progress }) {
     const loader = new ESPLoader({ transport, baudrate: 115200, terminal });
     const chip = await loader.main();
     log("Chip: " + chip);
-    if (!/ESP32-C3/i.test(chip)) throw new Error(`falscher Chip (${chip}), erwartet ESP32-C3`);
+    const files = filesForChip(manifest, chip);
+    if (!files) throw new Error(`keine Firmware für ${chip} (vorhanden: ESP32-C3${Object.keys(manifest.builds || {}).filter((k) => k !== "ESP32-C3").map((k) => ", " + k).join("")})`);
+    const fileArray = await fetchFiles(files, log, manifest.version);
     const total = fileArray.reduce((n, f) => n + f.data.length, 0);
     const done = new Array(fileArray.length).fill(0);
     await loader.writeFlash({
@@ -78,7 +92,7 @@ export async function flashFirmware({ gateway, manifest, log, progress }) {
   } finally {
     gateway.hold = false;
   }
-  // The C3 re-enumerates after the reset: reconnect (the "connect" event does
+  // The chip re-enumerates after the reset: reconnect (the "connect" event does
   // it too; this covers browsers/OSes where the port object stays the same).
   setTimeout(() => { if (!gateway.connected) gateway.connect({ port }).catch(() => {}); }, 2500);
 }

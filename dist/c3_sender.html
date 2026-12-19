@@ -140,11 +140,11 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
 <body>
 <div class="root">
   <h1>c3-sender <span class="build" id="app-build"></span></h1>
-  <p class="subtitle">Audio &rarr; live-light-Berechnung im Browser &rarr; USB (Web Serial) &rarr; ESP32-C3 &rarr; Art-Net per WLAN. Kein Server, keine Installation.</p>
+  <p class="subtitle">Audio &rarr; live-light-Berechnung im Browser &rarr; USB (Web Serial) &rarr; ESP32-C3 / T-Dongle-S3 &rarr; Art-Net per WLAN. Kein Server, keine Installation.</p>
 
   <div class="panel">
     <div class="row">
-      <h2>Gateway (ESP32-C3)</h2>
+      <h2>Gateway (ESP32-C3 / T-Dongle-S3)</h2>
       <button id="gw-btn" type="button" class="toggle">Verbinden</button>
       <span class="fw-badge" id="fw-version" hidden></span>
       <button id="poll-btn" type="button" class="btn" disabled title="ArtPoll: Knoten im WLAN suchen">Knoten suchen</button>
@@ -159,13 +159,13 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
     <div class="live" id="gw-live"></div>
     <div id="nodes" class="nodes"></div>
     <div class="row wifi-form" id="wifi-form" hidden>
-      <label class="field">Modus <select id="wifi-mode"><option value="ap">C3 = Access Point</option><option value="sta">C3 tritt WLAN bei</option></select></label>
+      <label class="field">Modus <select id="wifi-mode"><option value="ap">Gateway = Access Point</option><option value="sta">Gateway tritt WLAN bei</option></select></label>
       <label class="field">SSID <input type="text" id="wifi-ssid" size="14"></label>
       <label class="field">Passwort <input type="password" id="wifi-pass" size="14" autocomplete="off"></label>
       <label class="field">Kanal <input type="number" id="wifi-ch" min="1" max="13" value="6"></label>
-      <button id="wifi-save" type="button" class="btn">Speichern + C3 neu starten</button>
+      <button id="wifi-save" type="button" class="btn">Speichern + Gateway neu starten</button>
     </div>
-    <div class="hint" id="gw-hint">Chrome oder Edge (Desktop). Firmware: <code>firmware/c3_artnet_gateway</code>. Im AP-Modus öffnet der C3 das WLAN &bdquo;ART-NET&ldquo;, die Knoten verbinden sich damit, der Laptop braucht kein Hotspot.</div>
+    <div class="hint" id="gw-hint">Chrome oder Edge (Desktop). Firmware: <code>firmware/c3_artnet_gateway</code>. Im AP-Modus öffnet das Gateway das WLAN &bdquo;ART-NET&ldquo;, die Knoten verbinden sich damit, der Laptop braucht kein Hotspot.</div>
   </div>
 
   <div class="panel">
@@ -300,7 +300,7 @@ const BUILTIN_CALCS = {
  "rave": "// Flash on every onset, then fade out. The fade speed follows the averaged\n// loudness of the passage: loud passages fade faster, quiet ones slower.\n// Quiet passages are also pushed down by a gamma curve, so weak onsets vanish\n// instead of flickering. The fade runs after the gamma curve, so \"Decay\" is\n// the half-life you actually see.\n//\n// Rave version (hardtechno, hardstyle, hardcore): while a kick/bass is\n// running, the flash follows the kick instead of all onsets, so off-beat\n// hi-hats, claps and leads do not flash in between. In breakdowns without\n// bass it falls back to all onsets (melody, vocals, risers).\n// In this music \"bass is there\" and \"the mix is dense\" go together, so the\n// bass presence alone decides; no separate density measure needed.\n//\n// v2: the kick only GATES the onsets, it no longer replaces them. The flash\n// height still comes from the onset (which peaks at every kick anyway); the\n// kick only decides whether an onset may pass. v1 used the kick height itself,\n// which a first kick after silence (bass rising from 0) normalised to 1, so\n// every later kick showed as ~0.5 and was crushed further by gamma.\n\nconst BASS_LO = 30, BASS_HI = 150; // Hz, kick + bassline\nconst BASS_ATTACK_MS = 150;        // bass hit = bass rising above its last ~150 ms\nconst BASS_LEVEL_MS = 1000;        // smoothing for \"is there bass at all\"\nconst PROFILE_MS = 60000;          // half-life of the bass \"loud-part level\" (peak hold)\nconst GATE_HOLD_MS = 40;           // gate stays open this long after a kick (onset/kick timing jitter)\n\nexport const params = {\n  decay: {\n    label: \"Decay\", value: 200, min: 0, max: 1000, step: 10, unit: \"ms\",\n    hint: \"Visible half-life of the fade at medium averaged loudness. Loud passages fade up to 2x faster, quiet ones hold up to 2x longer.\",\n  },\n  energyAvg: {\n    label: \"Energy averaging\", value: 4000, min: 0, max: 8000, step: 250, unit: \"ms\",\n    hint: \"How slowly the loudness average (which drives fade speed and gamma) follows the music. Larger = steadier, a single loud hit barely moves it.\",\n  },\n  gamma: {\n    label: \"Gamma (quiet passages)\", value: 3.4, min: 1, max: 5, step: 0.1,\n    hint: \"flash ^ gamma. Slides from 1 (loud: linear, full spread) up to this value (quiet: weak onsets crushed).\",\n  },\n  bassFocus: {\n    label: \"Kick focus\", value: 0.8, min: 0, max: 1, step: 0.05,\n    hint: \"How hard onsets between kicks are suppressed while bass is running. 0 = all onsets (original), 1 = only onsets on a kick.\",\n  },\n  gateThr: {\n    label: \"Kick threshold\", value: 0.3, min: 0.05, max: 0.9, step: 0.05,\n    hint: \"Kick value (see plot) above which the gate opens fully. Lower = more onsets pass.\",\n  },\n  hue: { label: \"Hue\", value: 280, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib }) {\n  const clamp01 = x => Math.min(1, Math.max(0, x));\n\n  const onset = lib.onset();         // 0..1, spikes when the spectrum suddenly grows\n  const loudness = lib.normalizer(); // rms relative to its own recent peak, 0..1\n  const average = lib.smoother();\n  const bassAvg = lib.smoother();\n  const bassHitNorm = lib.normalizer();\n  let light = 0;                     // already gamma-corrected (output space)\n  const gateHold = lib.follower(GATE_HOLD_MS);\n  let bassLvl = 0, bassPeak = 0;     // own smoothing from 0: a first transient cannot set the peak\n\n  return (frame, p) => {\n    const hit = onset(frame.mag);\n    const energy = loudness(frame.rms);\n\n    // Slow loudness average drives both gamma and fade speed.\n    const level = average(energy, Math.max(p.energyAvg, 1));\n    const gamma = lib.lerp(p.gamma, 1, level);\n\n    // Half-life factor 2x .. 1x .. 0.5x for level 0 .. 0.5 .. 1.\n    // Clamp to 1 ms so Decay = 0 means \"instant off\" instead of 0/0.\n    const halfLife = Math.max(p.decay * Math.pow(2, 1 - 2 * level), 1);\n\n    // -- kick: bass rising above its recent level -----------------------------\n    const bass = frame.band(BASS_LO, BASS_HI);\n    const kick = bassHitNorm(Math.max(0, bass - bassAvg(bass, BASS_ATTACK_MS)));\n\n    // -- is bass running? level relative to its loud-part level ---------------\n    bassLvl = bass + (bassLvl - bass) * lib.decay(BASS_LEVEL_MS);\n    bassPeak = Math.max(bassLvl, bassPeak * lib.decay(PROFILE_MS));\n    const bassThere = bassPeak > 0 ? clamp01((bassLvl / bassPeak - 0.15) / 0.35) : 0; // 0 below -16 dB, 1 from -6 dB\n\n    // -- gate: onsets pass on a kick, are damped between kicks ---------------\n    const gate = gateHold(clamp01(kick / Math.max(p.gateThr, 1e-3)));\n    const kickWeight = p.bassFocus * bassThere;\n    const trigger = hit * lib.lerp(1, gate, kickWeight);\n\n    light = Math.max(Math.pow(trigger, gamma), light * lib.decay(halfLife));\n\n    return {\n      light,\n      hue: p.hue,\n      plots: { onset: hit, kick, gate, \"bass there\": bassThere, \"energy avg\": level, trigger },\n    };\n  };\n}\n",
  "spectrum-color": "// Color from the spectrum: bass drives red, mids drive green, treble drives\n// blue. Shows how to return a direct { rgb } instead of brightness + hue.\n\nexport const params = {\n  lowMid:   { label: \"Bass / mid split\", value: 250, min: 60, max: 1000, step: 10, unit: \"Hz\" },\n  midHigh:  { label: \"Mid / treble split\", value: 2500, min: 500, max: 8000, step: 50, unit: \"Hz\" },\n  release:  { label: \"Release\", value: 120, min: 0, max: 1000, step: 10, unit: \"ms\" },\n  contrast: { label: \"Contrast\", value: 2, min: 0.5, max: 4, step: 0.1, hint: \"Exponent on each channel: higher = only the peaks light up.\" },\n};\n\nexport function create({ lib }) {\n  const channels = [0, 1, 2].map(() => ({ gain: lib.normalizer(8000), envelope: lib.follower() }));\n\n  return (frame, p) => {\n    const edges = [30, p.lowMid, p.midHigh, 12000];\n    const rgb = channels.map((c, i) => {\n      const level = c.gain(frame.band(edges[i], edges[i + 1]));\n      return Math.pow(c.envelope(level, p.release), p.contrast);\n    });\n    return { rgb, plots: { bass: rgb[0], mid: rgb[1], treble: rgb[2] } };\n  };\n}\n"
 };
-const APP_BUILD = {"date":"2026-12-18","hash":"ec00335"};
+const APP_BUILD = {"date":"2026-12-19","hash":"090469e"};
 
 return { WORKLET_SRC, BUILTIN_CALCS, APP_BUILD };
 })();
@@ -2172,8 +2172,10 @@ const __flash = (() => {
 // boot_app0 and app at their own addresses -- never one merged image, which
 // would erase the NVS in between (Wi-Fi settings).
 //
-// The C3's USB-Serial-JTAG is put into download mode by esptool-js itself
-// (UsbJtagSerialReset), no BOOT button needed.
+// The C3's and the S3's USB-Serial-JTAG is put into download mode by esptool-js
+// itself (UsbJtagSerialReset), no BOOT button needed. The manifest carries one
+// build per chip ("builds"); the chip esptool-js detects picks the files. The
+// top-level "files" stay the C3 build, so older app versions keep working.
 
 const ESPRESSIF_VID = 0x303a;
 
@@ -2198,14 +2200,24 @@ function reportedVersion(hello) {
 
 // gateway: the app's Gateway (is closed and held while flashing).
 // log(text), progress(0..1)
-async function flashFirmware({ gateway, manifest, log, progress }) {
+// Files for a chip name as esptool-js reports it ("ESP32-S3 (QFN56) …").
+function filesForChip(manifest, chip) {
+  for (const [name, build] of Object.entries(manifest.builds || {}))
+    if (chip.toUpperCase().startsWith(name.toUpperCase())) return build.files;
+  return /^ESP32-C3/i.test(chip) ? manifest.files : null;
+}
+
+async function fetchFiles(files, log, version) {
   const base = new URL("firmware/", document.baseURI);
-  log(`Lade Firmware v${manifest.version} (${manifest.files.length} Dateien)…`);
-  const fileArray = await Promise.all(manifest.files.map(async (f) => {
+  log(`Lade Firmware v${version} (${files.length} Dateien)…`);
+  return Promise.all(files.map(async (f) => {
     const resp = await fetch(new URL(f.file, base), { cache: "no-cache" });
     if (!resp.ok) throw new Error(`${f.file}: HTTP ${resp.status}`);
     return { address: f.address, data: new Uint8Array(await resp.arrayBuffer()) };
   }));
+}
+
+async function flashFirmware({ gateway, manifest, log, progress }) {
   const { ESPLoader, Transport } = await import(new URL("vendor/esptool.js", document.baseURI).href);
 
   let port = gateway.port;
@@ -2223,7 +2235,9 @@ async function flashFirmware({ gateway, manifest, log, progress }) {
     const loader = new ESPLoader({ transport, baudrate: 115200, terminal });
     const chip = await loader.main();
     log("Chip: " + chip);
-    if (!/ESP32-C3/i.test(chip)) throw new Error(`falscher Chip (${chip}), erwartet ESP32-C3`);
+    const files = filesForChip(manifest, chip);
+    if (!files) throw new Error(`keine Firmware für ${chip} (vorhanden: ESP32-C3${Object.keys(manifest.builds || {}).filter((k) => k !== "ESP32-C3").map((k) => ", " + k).join("")})`);
+    const fileArray = await fetchFiles(files, log, manifest.version);
     const total = fileArray.reduce((n, f) => n + f.data.length, 0);
     const done = new Array(fileArray.length).fill(0);
     await loader.writeFlash({
@@ -2245,12 +2259,12 @@ async function flashFirmware({ gateway, manifest, log, progress }) {
   } finally {
     gateway.hold = false;
   }
-  // The C3 re-enumerates after the reset: reconnect (the "connect" event does
+  // The chip re-enumerates after the reset: reconnect (the "connect" event does
   // it too; this covers browsers/OSes where the port object stays the same).
   setTimeout(() => { if (!gateway.connected) gateway.connect({ port }).catch(() => {}); }, 2500);
 }
 
-return { flashAvailable, latestFirmware, reportedVersion, flashFirmware };
+return { flashAvailable, latestFirmware, reportedVersion, filesForChip, flashFirmware };
 })();
 
 // ===== main.js =====
@@ -2839,7 +2853,7 @@ function onGatewayState(connected, reason) {
   clearTimeout(helloTimer);
   gwInfo = null;
   showFirmware("waiting");
-  if (connected) helloTimer = setTimeout(() => { if (!gwInfo) { showFirmware("silent"); log("Firmware antwortet nicht (kein hello). C3 ab- und anstecken oder Firmware flashen."); } }, 3000);
+  if (connected) helloTimer = setTimeout(() => { if (!gwInfo) { showFirmware("silent"); log("Firmware antwortet nicht (kein hello). Gateway ab- und anstecken oder Firmware flashen."); } }, 3000);
   gwBtn.textContent = connected ? "Verbunden · trennen" : "Verbinden";
   gwBtn.classList.toggle("active", connected);
   $("poll-btn").disabled = !connected;
@@ -2874,7 +2888,7 @@ function onGatewayMessage(msg) {
       break;
     case "gw": {
       const s = gateway.stats;
-      $("gw-live").textContent = `C3: ${msg.in} Pakete/s von USB, ${msg.out} Art-Net/s gesendet` +
+      $("gw-live").textContent = `Gateway: ${msg.in} Pakete/s von USB, ${msg.out} Art-Net/s gesendet` +
         (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
         (msg.nonode ? `, ${msg.nonode} per Broadcast (noch kein Knoten gefunden)` : "") +
         (msg.nodes != null ? `, ${msg.nodes} Knoten` : "") +
@@ -2918,7 +2932,7 @@ $("wifi-save").addEventListener("click", () => {
   gateway.send(wifiPacket(cfg), true);
   $("wifi-pass").value = "";
   $("wifi-form").hidden = true;
-  log(`WLAN-Einstellungen gesendet (${cfg.mode}, „${cfg.ssid}“), C3 startet neu`);
+  log(`WLAN-Einstellungen gesendet (${cfg.mode}, „${cfg.ssid}“), Gateway startet neu`);
 });
 
 // ---- firmware update (hosted version only) ----
@@ -2937,7 +2951,7 @@ function showFirmware(state) {
   if (state === "silent") {
     el.textContent = "Firmware: keine Antwort";
     el.classList.add("bad");
-    el.title = "Der Port ist offen, aber die Firmware meldet sich nicht. C3 einmal ab- und wieder anstecken. Hilft das nicht: Firmware flashen.";
+    el.title = "Der Port ist offen, aber die Firmware meldet sich nicht. Gateway einmal ab- und wieder anstecken. Hilft das nicht: Firmware flashen.";
     return;
   }
   const v = reportedVersion(gwInfo);
@@ -2956,11 +2970,11 @@ function updateFirmwareButton() {
   const outdated = current !== null && current < fwLatest.version;
   btn.textContent = outdated ? `Firmware-Update v${current} → v${fwLatest.version}` : `Firmware v${fwLatest.version} flashen…`;
   btn.classList.toggle("active", outdated);
-  btn.title = "Schreibt die Gateway-Firmware per USB auf den C3. WLAN-Einstellungen bleiben erhalten.";
+  btn.title = "Schreibt die Gateway-Firmware per USB auf das Gateway (C3 oder S3, wird erkannt). WLAN-Einstellungen bleiben erhalten.";
 }
 
 $("fw-btn").addEventListener("click", async () => {
-  if (!fwLatest || !confirm(`Firmware v${fwLatest.version} auf den ESP32-C3 schreiben?\nDauert ~20 s, WLAN-Einstellungen bleiben erhalten.`)) return;
+  if (!fwLatest || !confirm(`Firmware v${fwLatest.version} auf das Gateway schreiben?\nDer Chip (ESP32-C3 oder T-Dongle-S3) wird erkannt.\nDauert ~20 s, WLAN-Einstellungen bleiben erhalten.`)) return;
   const btn = $("fw-btn"), bar = $("fw-progress");
   btn.disabled = true;
   bar.hidden = false;
@@ -2976,7 +2990,7 @@ $("fw-btn").addEventListener("click", async () => {
       setStatus($("gw-status"), `Firmware v${fwLatest.version} läuft ✓`);
       log(`Firmware-Update erfolgreich: v${fwLatest.version} läuft`);
     } else {
-      setStatus($("gw-status"), "Geschrieben, aber die neue Firmware meldet sich nicht: C3 einmal ab- und wieder anstecken", true);
+      setStatus($("gw-status"), "Geschrieben, aber die neue Firmware meldet sich nicht: Gateway einmal ab- und wieder anstecken", true);
     }
   } catch (err) {
     setStatus($("gw-status"), "Flashen fehlgeschlagen: " + (err.message || err), true);

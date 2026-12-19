@@ -1,4 +1,9 @@
-// ESP32-C3 Super Mini: USB (Web Serial) -> Art-Net gateway for the c3_sender browser app
+// ESP32-C3 Super Mini / LILYGO T-Dongle-S3: USB (Web Serial) -> Art-Net gateway for the c3_sender browser app
+//
+// One sketch for both boards. Built for the ESP32-S3 it also drives the T-Dongle's
+// display, LED and button (board_tdongle.h); the protocol is identical, so the web
+// app treats both the same. The S3 runs in "Hardware CDC" mode (USB-Serial-JTAG,
+// like the C3): Web Serial and the browser flasher work without a BOOT button.
 //
 // The browser runs live-light's calculation and sends ready-made DMX data over
 // native USB (USB-Serial-JTAG). The C3 wraps each packet in ArtDmx and sends it
@@ -39,6 +44,8 @@
 //
 // Arduino IDE: board "ESP32C3 Dev Module" (or "Nologo ESP32C3 Super Mini"),
 //   USB CDC On Boot: Enabled, CPU 160 MHz. Core 2.0.x and 3.x.
+// T-Dongle-S3: board "ESP32S3 Dev Module", USB Mode: Hardware CDC and JTAG,
+//   USB CDC On Boot: Enabled. Libraries: "Adafruit ST7735 and ST7789 Library", "Adafruit GFX Library".
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
@@ -59,8 +66,14 @@
 #endif
 
 // ================= config =================
-#define FW_VERSION 8                   // bump on every release: the web app offers the update when it sees an older one
+#define FW_VERSION 9                   // bump on every release: the web app offers the update when it sees an older one
+#if CONFIG_IDF_TARGET_ESP32S3
+#define BOARD "t-dongle-s3"
+#define HAS_BOARD_UI 1
+#else
+#define BOARD "c3-supermini"
 const uint8_t  LED_PIN       = 8;      // Super Mini blue LED, active low
+#endif
 const uint8_t  DEFAULT_CH    = 6;
 const uint16_t ARTNET_PORT   = 6454;
 const uint16_t STATS_PORT    = 6455;   // the nodes send link stats here (to the last Art-Net sender)
@@ -70,7 +83,12 @@ const uint8_t  MAX_NODES     = 16;     // nodes found by ArtPoll (targets of ip 
 const uint32_t NODE_TIMEOUT_MS = 3 * POLL_EVERY_MS + 1000;  // no ArtPollReply for this long -> dropped
 // Many Super Mini boards have a badly matched antenna and drop out at full power.
 // 8.5 dBm is the usual fix; raise it if the nodes are far away.
+// The T-Dongle's PCB antenna has no such problem [Vermutung]: 13 dBm.
+#if CONFIG_IDF_TARGET_ESP32S3
+const wifi_power_t TX_POWER  = WIFI_POWER_13dBm;
+#else
 const wifi_power_t TX_POWER  = WIFI_POWER_8_5dBm;
+#endif
 
 // ================= state =================
 Preferences prefs;
@@ -101,6 +119,10 @@ struct Stats { uint32_t in, out, err, bad, noNode, loopUs; };
 Stats    st = {};
 uint32_t lastStatsMs = 0, lastPollMs = 0, lastInMs = 0;
 
+#ifdef HAS_BOARD_UI
+#include "board_tdongle.h"
+#endif
+
 // ================= output to the browser =================
 // Never block: with no host reading, USB writes are simply dropped.
 void sendLine(const char* s) {
@@ -120,8 +142,8 @@ void sendHello() {
   char b[260];
   IPAddress ip = apMode ? WiFi.softAPIP() : WiFi.localIP();
   snprintf(b, sizeof b,
-    "{\"t\":\"hello\",\"ver\":%d,\"fw\":\"c3-artnet-gw %d (%s)\",\"mode\":\"%s\",\"ssid\":\"%s\",\"ch\":%u,\"ip\":\"%s\",\"wifi\":%s,\"defpass\":%s}",
-    FW_VERSION, FW_VERSION, __DATE__, apMode ? "ap" : "sta", ssid.c_str(), apMode ? wifiCh : WiFi.channel(), ip.toString().c_str(),
+    "{\"t\":\"hello\",\"ver\":%d,\"fw\":\"%s-artnet-gw %d (%s)\",\"board\":\"%s\",\"mode\":\"%s\",\"ssid\":\"%s\",\"ch\":%u,\"ip\":\"%s\",\"wifi\":%s,\"defpass\":%s}",
+    FW_VERSION, CONFIG_IDF_TARGET, FW_VERSION, __DATE__, BOARD, apMode ? "ap" : "sta", ssid.c_str(), apMode ? wifiCh : WiFi.channel(), ip.toString().c_str(),
     (apMode || WiFi.status() == WL_CONNECTED) ? "true" : "false",
     pass == "change-me-too" || pass == "your-wifi-password" ? "true" : "false");  // placeholder: nodes can't join
   sendLine(b);
@@ -433,6 +455,25 @@ void handleSerial() {
 }
 
 // ================= main =================
+#ifdef HAS_BOARD_UI
+void publishStatus(int sta) {                     // once per second, before the counters reset
+  BoardStatus s = {};
+  s.apMode = apMode;
+  s.wifiUp = apMode || WiFi.status() == WL_CONNECTED;
+  s.defPass = pass == "change-me-too" || pass == "your-wifi-password";
+  s.host = millis() - lastInMs < 2000;
+  s.ch = apMode ? wifiCh : WiFi.channel();
+  s.nodes = nNodes;
+  s.sta = sta;
+  s.inPerS = st.in; s.outPerS = st.out; s.errPerS = st.err;
+  s.rssi = apMode ? 0 : WiFi.RSSI();
+  strlcpy(s.ssid, ssid.c_str(), sizeof s.ssid);
+  strlcpy(s.ip, (apMode ? WiFi.softAPIP() : WiFi.localIP()).toString().c_str(), sizeof s.ip);
+  for (uint8_t i = 0; i < nNodes && s.nNodeIp < 8; i++) s.nodeIp[s.nNodeIp++] = nodes[i].ip;
+  memcpy((void*)&bs, &s, sizeof s);
+}
+#endif
+
 void startWifi() {
   WiFi.persistent(false);
   if (apMode) {
@@ -448,8 +489,12 @@ void startWifi() {
 }
 
 void setup() {
+#ifdef HAS_BOARD_UI
+  boardSetup();
+#else
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, HIGH);
+#endif
   Serial.setRxBufferSize(4096);                    // before begin(): ~4 hops of headroom
   Serial.begin(921600);                            // baud is ignored on native USB
   Serial.setTxTimeoutMs(0);                        // never block when no browser is reading
@@ -477,7 +522,11 @@ void loop() {
   uint32_t now = millis();
   if (now - lastPollMs >= POLL_EVERY_MS || (pollAtMs && (int32_t)(now - pollAtMs) >= 0)) { pollAtMs = 0; sendArtPoll(); }
   expireNodes();
+#ifdef HAS_BOARD_UI
+  boardLoop(now, lastInMs);
+#else
   digitalWrite(LED_PIN, now - lastInMs < 200 ? LOW : HIGH);   // LED on while frames arrive
+#endif
 
   if (now - lastStatsMs >= 1000) {
     lastStatsMs = now;
@@ -492,6 +541,9 @@ void loop() {
       (unsigned)st.in, (unsigned)st.out, (unsigned)st.err, (unsigned)st.bad, (unsigned)st.noNode, (unsigned)nNodes, (unsigned)st.loopUs,
       sta, apMode ? 0 : (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), ips);
     sendLine(b);
+#ifdef HAS_BOARD_UI
+    publishStatus(sta);
+#endif
     if (st.err && lastErrno) {                      // say why sending failed, once per second
       snprintf(b, sizeof b, "{\"t\":\"log\",\"msg\":\"Art-Net-Sendefehler, errno %d (%s)\"}", lastErrno, strerror(lastErrno));
       sendLine(b);

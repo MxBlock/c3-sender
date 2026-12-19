@@ -21,6 +21,8 @@ jobs:
       - name: ESP32 core
         # 2.0.9 is the version the firmware was compiled with; 3.x is expected to work, untested
         run: arduino-cli core install esp32:esp32@2.0.9 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+      - name: Display libraries (T-Dongle-S3)
+        run: arduino-cli lib install "Adafruit ST7735 and ST7789 Library" "Adafruit GFX Library" "Adafruit BusIO"
       - name: Firmware
         run: pip install pyserial && tools/build_firmware.sh
       - uses: actions/setup-node@v7

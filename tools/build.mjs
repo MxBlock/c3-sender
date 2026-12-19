@@ -102,15 +102,22 @@ const fwVersion = +(/#define FW_VERSION (\d+)/.exec(ino) || [])[1];
 const FW = join(ROOT, "firmware", "build");
 const layout = [["bootloader.bin", 0x0], ["partitions.bin", 0x8000], ["boot_app0.bin", 0xe000], ["app.bin", 0x10000]];
 let fwNote = "no firmware/build/ -> site without flasher";
-if (layout.every(([f]) => existsSync(join(FW, f)))) {
-  mkdirSync(join(SITE, "firmware"));
-  for (const [f] of layout) cpSync(join(FW, f), join(SITE, "firmware", f));
-  const app = readFileSync(join(FW, "app.bin"));
+// One build per chip: C3 at the top level (older apps read only "files"), others in a subfolder.
+const chips = [["ESP32-C3", ""], ["ESP32-S3", "s3/"]].filter(([, dir]) => layout.every(([f]) => existsSync(join(FW, dir + f))));
+if (chips.length && chips[0][0] === "ESP32-C3") {
+  const builds = {};
+  for (const [chip, dir] of chips) {
+    mkdirSync(join(SITE, "firmware", dir), { recursive: true });
+    for (const [f] of layout) cpSync(join(FW, dir + f), join(SITE, "firmware", dir + f));
+    builds[chip] = {
+      appSha256: createHash("sha256").update(readFileSync(join(FW, dir + "app.bin"))).digest("hex"),
+      files: layout.map(([file, address]) => ({ file: dir + file, address })),
+    };
+  }
   writeFileSync(join(SITE, "firmware", "manifest.json"), JSON.stringify({
     version: fwVersion, chip: "ESP32-C3", built: new Date().toISOString(),
-    appSha256: createHash("sha256").update(app).digest("hex"),
-    files: layout.map(([file, address]) => ({ file, address })),
+    appSha256: builds["ESP32-C3"].appSha256, files: builds["ESP32-C3"].files, builds,
   }, null, 2));
-  fwNote = `firmware v${fwVersion}`;
+  fwNote = `firmware v${fwVersion} (${chips.map(([c]) => c).join(", ")})`;
 }
 console.log(`generated.js: ${Object.keys(calcs).length} calcs · dist/c3_sender.html: ${(single.length / 1024).toFixed(0)} KB · dist/site (${fwNote}) · modules: ${order.join(", ")}`);

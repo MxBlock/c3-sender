@@ -12,11 +12,11 @@
 <body>
 <div class="root">
   <h1>c3-sender <span class="build" id="app-build"></span></h1>
-  <p class="subtitle">Audio &rarr; live-light-Berechnung im Browser &rarr; USB (Web Serial) &rarr; ESP32-C3 &rarr; Art-Net per WLAN. Kein Server, keine Installation.</p>
+  <p class="subtitle">Audio &rarr; live-light-Berechnung im Browser &rarr; USB (Web Serial) &rarr; ESP32-C3 / T-Dongle-S3 &rarr; Art-Net per WLAN. Kein Server, keine Installation.</p>
 
   <div class="panel">
     <div class="row">
-      <h2>Gateway (ESP32-C3)</h2>
+      <h2>Gateway (ESP32-C3 / T-Dongle-S3)</h2>
       <button id="gw-btn" type="button" class="toggle">Verbinden</button>
       <span class="fw-badge" id="fw-version" hidden></span>
       <button id="poll-btn" type="button" class="btn" disabled title="ArtPoll: Knoten im WLAN suchen">Knoten suchen</button>
@@ -31,13 +31,13 @@
     <div class="live" id="gw-live"></div>
     <div id="nodes" class="nodes"></div>
     <div class="row wifi-form" id="wifi-form" hidden>
-      <label class="field">Modus <select id="wifi-mode"><option value="ap">C3 = Access Point</option><option value="sta">C3 tritt WLAN bei</option></select></label>
+      <label class="field">Modus <select id="wifi-mode"><option value="ap">Gateway = Access Point</option><option value="sta">Gateway tritt WLAN bei</option></select></label>
       <label class="field">SSID <input type="text" id="wifi-ssid" size="14"></label>
       <label class="field">Passwort <input type="password" id="wifi-pass" size="14" autocomplete="off"></label>
       <label class="field">Kanal <input type="number" id="wifi-ch" min="1" max="13" value="6"></label>
-      <button id="wifi-save" type="button" class="btn">Speichern + C3 neu starten</button>
+      <button id="wifi-save" type="button" class="btn">Speichern + Gateway neu starten</button>
     </div>
-    <div class="hint" id="gw-hint">Chrome oder Edge (Desktop). Firmware: <code>firmware/c3_artnet_gateway</code>. Im AP-Modus öffnet der C3 das WLAN &bdquo;ART-NET&ldquo;, die Knoten verbinden sich damit, der Laptop braucht kein Hotspot.</div>
+    <div class="hint" id="gw-hint">Chrome oder Edge (Desktop). Firmware: <code>firmware/c3_artnet_gateway</code>. Im AP-Modus öffnet das Gateway das WLAN &bdquo;ART-NET&ldquo;, die Knoten verbinden sich damit, der Laptop braucht kein Hotspot.</div>
   </div>
 
   <div class="panel">
