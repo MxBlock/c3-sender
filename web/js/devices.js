@@ -18,7 +18,7 @@
 // unchanged one is repeated every KEEPALIVE_MS so a lost UDP packet is
 // replaced quickly.
 
-import { dmxPacket } from "./gateway.js";
+import { CMD, dmxPacket, packet } from "./gateway.js";
 import { store } from "./store.js";
 
 const KEEPALIVE_MS = 40; // 25/s
@@ -115,6 +115,8 @@ export class Devices {
     const frames = [];
     const frame = { r, g, b, strobe };
     for (const c of this.compiled) if (c && !c.error) frames.push(dmxPacket(c.ip, c.universe, render(c, frame)));
+    // In the same write as the DMX: a separate light frame would replace it in the gateway's queue.
+    if (this.ledSync) frames.push(packet(CMD.LED, Uint8Array.of(r, g, b)));
     if (!frames.length) return false;
     let total = 0;
     for (const f of frames) total += f.length;

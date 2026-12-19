@@ -39,6 +39,15 @@ let testTimer = null;
 const gateway = new Gateway({ onMessage: onGatewayMessage, onState: onGatewayState });
 const devices = new Devices($("devices"), gateway);
 const serialRgb = new SerialRgb({ onState: onSerialState });
+// T-Dongle-S3: its RGB LED mirrors the main light (sent along with every DMX write).
+devices.ledSync = store.get("ledSync", false);
+$("ledsync").checked = devices.ledSync;
+$("ledsync").addEventListener("change", () => {
+  devices.ledSync = $("ledsync").checked;
+  store.set("ledSync", devices.ledSync);
+  const { r, g, b } = light;
+  pushAll(Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), 0, true);
+});
 
 // Every light frame goes to the Art-Net devices (via the C3) and the serial ESP.
 function pushAll(r, g, b, strobe = 0, force = false) {
@@ -590,6 +599,7 @@ function onGatewayState(connected, reason) {
   setTimeout(updateFirmwareButton);
   clearTimeout(helloTimer);
   gwInfo = null;
+  $("ledsync-field").hidden = true;
   showFirmware("waiting");
   if (connected) helloTimer = setTimeout(() => { if (!gwInfo) { showFirmware("silent"); log("Firmware antwortet nicht (kein hello). Gateway ab- und anstecken oder Firmware flashen."); } }, 3000);
   gwBtn.textContent = connected ? "Verbunden · trennen" : "Verbinden";
@@ -607,6 +617,7 @@ function onGatewayMessage(msg) {
     case "hello":
       clearTimeout(helloTimer);
       gwInfo = msg;
+      $("ledsync-field").hidden = !msg.rgbled;
       $("gw-info").textContent = `${msg.fw} · ${msg.mode === "ap" ? "Access Point" : "Station"} „${msg.ssid}“, Kanal ${msg.ch}, IP ${msg.ip}` +
         (msg.wifi ? "" : " · WLAN nicht verbunden") +
         (msg.defpass ? " · ⚠ Platzhalter-Passwort: unter „WLAN…“ das Passwort der Knoten eintragen" : "");

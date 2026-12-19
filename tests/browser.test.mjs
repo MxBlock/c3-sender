@@ -125,6 +125,22 @@ assert.deepEqual([...ips], ["192.168.4.2"]);
 await page.evaluate(() => window.__emit('{"t":"gone","ip":"192.168.4.2"}\n'));
 await new Promise((r) => setTimeout(r, 100));
 assert.ok(!(await page.$eval("#nodes", (el) => el.textContent)).includes("192.168.4.2"), "gone removes the node");
+// T-Dongle-S3: the LED-sync switch only appears for a gateway with an RGB LED, then LED packets ride along
+assert.equal(await page.$eval("#ledsync-field", (el) => el.hidden), true, "C3 hello: no LED switch");
+await page.evaluate(() => window.__emit('{"t":"hello","ver":10,"fw":"esp32s3-artnet-gw 10","board":"t-dongle-s3","mode":"ap","ssid":"ART-NET","ch":6,"ip":"192.168.4.1","wifi":true,"rgbled":true}\n'));
+await page.waitForFunction(() => !document.querySelector("#ledsync-field").hidden);
+await page.click("#ledsync");
+await page.evaluate(() => { window.__written.length = 0; });
+await new Promise((r) => setTimeout(r, 500));
+let cur3 = [], led = [], dmxWithLed = 0;
+for (const b of await page.evaluate(() => window.__written.slice())) {
+  if (b === 0) { const p = cobsDecode(cur3); if (p[0] === 10) led.push(p); if (p[0] === 1) dmxWithLed++; cur3 = []; } else cur3.push(b);
+}
+console.log("LED sync:", led.length, "LED packets,", dmxWithLed, "DMX packets in 0.5 s; first", led[0]);
+assert.ok(led.length > 5, "LED packets while sync is on");
+assert.ok(dmxWithLed >= led.length, "LED never replaces the DMX frame");
+assert.ok(led.every((p) => p.length === 5), "cmd r g b xor");
+await page.click("#ledsync");                    // off again: stored, no more LED packets
 // old-system ESP over USB serial: "R,G,B\n" lines, BGR by default, after the 2 s boot wait
 await page.click("#ser-btn");
 await page.waitForFunction(() => document.querySelector("#ser-btn").classList.contains("active"));

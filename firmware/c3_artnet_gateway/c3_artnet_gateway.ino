@@ -31,6 +31,8 @@
 //   0x07 FWDATA  off(u32 LE) data[..]             -> {"t":"fack","off":next}   (one chunk in flight)
 //   0x08 FWEND                                    -> {"t":"fdone","name","size"} (tmp -> name)
 //   0x09 FINFO  name\0                           -> {"t":"finfo","name","size"}  (size -1 = missing)
+//   0x0A LED    r g b                            -> T-Dongle-S3: LED shows this colour (main light),
+//                                                   status colours again 1.5 s after the last one. C3: ignored
 //   errors: {"t":"ferr","msg"}. Files live in LittleFS on the "spiffs" partition
 //   (Arduino default partition table, 1.375 MB). Used to keep the web app on the C3.
 // C3 -> browser, one JSON object per line:
@@ -66,7 +68,7 @@
 #endif
 
 // ================= config =================
-#define FW_VERSION 9                   // bump on every release: the web app offers the update when it sees an older one
+#define FW_VERSION 10                   // bump on every release: the web app offers the update when it sees an older one
 #if CONFIG_IDF_TARGET_ESP32S3
 #define BOARD "t-dongle-s3"
 #define HAS_BOARD_UI 1
@@ -142,10 +144,15 @@ void sendHello() {
   char b[260];
   IPAddress ip = apMode ? WiFi.softAPIP() : WiFi.localIP();
   snprintf(b, sizeof b,
-    "{\"t\":\"hello\",\"ver\":%d,\"fw\":\"%s-artnet-gw %d (%s)\",\"board\":\"%s\",\"mode\":\"%s\",\"ssid\":\"%s\",\"ch\":%u,\"ip\":\"%s\",\"wifi\":%s,\"defpass\":%s}",
+    "{\"t\":\"hello\",\"ver\":%d,\"fw\":\"%s-artnet-gw %d (%s)\",\"board\":\"%s\",\"mode\":\"%s\",\"ssid\":\"%s\",\"ch\":%u,\"ip\":\"%s\",\"wifi\":%s,\"defpass\":%s,\"rgbled\":%s}",
     FW_VERSION, CONFIG_IDF_TARGET, FW_VERSION, __DATE__, BOARD, apMode ? "ap" : "sta", ssid.c_str(), apMode ? wifiCh : WiFi.channel(), ip.toString().c_str(),
     (apMode || WiFi.status() == WL_CONNECTED) ? "true" : "false",
-    pass == "change-me-too" || pass == "your-wifi-password" ? "true" : "false");  // placeholder: nodes can't join
+    pass == "change-me-too" || pass == "your-wifi-password" ? "true" : "false",   // placeholder: nodes can't join
+#ifdef HAS_BOARD_UI
+    "true");                                      // has an RGB LED that can mirror the light
+#else
+    "false");
+#endif
   sendLine(b);
 }
 
@@ -434,6 +441,11 @@ void handleFrame(uint8_t* buf, int len) {
     case 0x07: fileWriteData(body, bl); break;
     case 0x08: fileWriteEnd(); break;
     case 0x09: fileInfo(body, bl); break;
+    case 0x0A:
+#ifdef HAS_BOARD_UI
+      if (bl >= 3) boardLedSync(body);
+#endif
+      break;
     default: st.bad++;
   }
 }

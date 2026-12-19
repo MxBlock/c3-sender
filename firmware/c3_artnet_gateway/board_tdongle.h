@@ -50,12 +50,12 @@ static uint32_t ledNow = 0xFFFFFFFF;
 static void apaByte(uint8_t b) {
   for (int i = 7; i >= 0; i--) { digitalWrite(LED_DI, (b >> i) & 1); digitalWrite(LED_CI, 1); digitalWrite(LED_CI, 0); }
 }
-void boardLed(uint8_t r, uint8_t g, uint8_t b) {
-  uint32_t c = (uint32_t)r << 16 | g << 8 | b;
+void boardLed(uint8_t r, uint8_t g, uint8_t b, uint8_t bright = 2) {   // bright: APA102 global 0..31
+  uint32_t c = (uint32_t)bright << 24 | (uint32_t)r << 16 | g << 8 | b;
   if (c == ledNow) return;
   ledNow = c;
   for (int i = 0; i < 4; i++) apaByte(0x00);       // start frame
-  apaByte(0xE0 | 2);                               // global brightness 2/31: it sits right in front of you
+  apaByte(0xE0 | (bright & 31));                   // status: 2/31, it sits right in front of you
   apaByte(b); apaByte(g); apaByte(r);
   for (int i = 0; i < 4; i++) apaByte(0xFF);       // end frame
 }
@@ -145,6 +145,15 @@ void boardSetup() {
   xTaskCreatePinnedToCore(displayTask, "lcd", 4096, nullptr, 1, nullptr, 0);
 }
 
+// LED sync (serial cmd 0x0A, sent by the app with every light frame while
+// "Dongle-LED = Hauptlicht" is on): the LED shows the main light's colour. Without
+// such a command for LED_SYNC_MS it falls back to the status colours, so switching
+// it off in the app needs no extra command and survives a closed tab.
+const uint32_t LED_SYNC_MS = 1500;
+static uint8_t  syncRgb[3];
+static uint32_t syncAtMs = 0;
+void boardLedSync(const uint8_t* rgb) { memcpy(syncRgb, rgb, 3); syncAtMs = millis() | 1; }
+
 // Called from loop(): button and LED. now = millis(), lastInMs = last DMX frame.
 void boardLoop(uint32_t now, uint32_t lastInMs) {
   static bool was = false;
@@ -154,6 +163,8 @@ void boardLoop(uint32_t now, uint32_t lastInMs) {
   if (!down && was && now - downMs > 30) page ^= 1; // short press: next page
   was = down;
 
+  if (syncAtMs && now - syncAtMs < LED_SYNC_MS) { boardLed(syncRgb[0], syncRgb[1], syncRgb[2], 12); return; }
+  syncAtMs = 0;
   if (bs.defPass)                     boardLed(40, 0, 0);    // red: placeholder password
   else if (now - lastInMs < 200)      boardLed(0, 40, 0);    // green: DMX flowing
   else if (bs.nodes)                  boardLed(0, 0, 40);    // blue: nodes there, no browser

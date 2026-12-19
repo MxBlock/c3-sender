@@ -24,6 +24,7 @@
       <button id="fw-btn" type="button" class="btn" hidden>Firmware&hellip;</button>
       <button id="app-upload" type="button" class="btn" disabled title="Speichert diese App als Datei im Flash des C3. Die Loader-Seite (c3_loader.html) startet sie von dort.">App auf C3 speichern&hellip;</button>
       <input type="file" id="app-file" accept=".html,text/html" hidden>
+      <label class="field" id="ledsync-field" hidden title="Die RGB-LED des T-Dongle-S3 zeigt die Farbe des Hauptlichts statt der Statusfarben. Aus: nach 1,5 s wieder Status."><input type="checkbox" id="ledsync"> Dongle-LED = Hauptlicht</label>
       <progress id="fw-progress" max="1" value="0" hidden></progress>
       <span class="status" id="gw-status"></span>
     </div>

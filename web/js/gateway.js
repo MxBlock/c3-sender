@@ -12,7 +12,7 @@
 // Writes never queue up: while one write is in flight, only the newest
 // frame is kept and sent next. Old light is worthless.
 
-export const CMD = { DMX: 1, POLL: 2, WIFI: 3, HELLO: 4, FREAD: 5, FWBEGIN: 6, FWDATA: 7, FWEND: 8, FINFO: 9 };
+export const CMD = { DMX: 1, POLL: 2, WIFI: 3, HELLO: 4, FREAD: 5, FWBEGIN: 6, FWDATA: 7, FWEND: 8, FINFO: 9, LED: 10 };
 const ESPRESSIF_VID = 0x303a; // native USB of C3/S2/S3 (USB-Serial-JTAG / TinyUSB)
 
 export function cobsEncode(src) {
