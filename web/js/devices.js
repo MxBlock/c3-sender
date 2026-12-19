@@ -116,7 +116,12 @@ export class Devices {
     const frame = { r, g, b, strobe };
     for (const c of this.compiled) if (c && !c.error) frames.push(dmxPacket(c.ip, c.universe, render(c, frame)));
     // In the same write as the DMX: a separate light frame would replace it in the gateway's queue.
-    if (this.ledSync) frames.push(packet(CMD.LED, Uint8Array.of(r, g, b)));
+    // Same gamma as the main light (first active device), so both look alike.
+    if (this.ledSync) {
+      const main = this.compiled.find((c) => c && !c.error);
+      const lut = main ? main.lut : null;
+      frames.push(packet(CMD.LED, lut ? Uint8Array.of(lut[r], lut[g], lut[b]) : Uint8Array.of(r, g, b)));
+    }
     if (!frames.length) return false;
     let total = 0;
     for (const f of frames) total += f.length;

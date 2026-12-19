@@ -68,7 +68,7 @@
 #endif
 
 // ================= config =================
-#define FW_VERSION 10                   // bump on every release: the web app offers the update when it sees an older one
+#define FW_VERSION 11                   // bump on every release: the web app offers the update when it sees an older one
 #if CONFIG_IDF_TARGET_ESP32S3
 #define BOARD "t-dongle-s3"
 #define HAS_BOARD_UI 1

@@ -163,7 +163,10 @@ void boardLoop(uint32_t now, uint32_t lastInMs) {
   if (!down && was && now - downMs > 30) page ^= 1; // short press: next page
   was = down;
 
-  if (syncAtMs && now - syncAtMs < LED_SYNC_MS) { boardLed(syncRgb[0], syncRgb[1], syncRgb[2], 12); return; }
+  // Global brightness always 31 here: below 31 the APA102 adds a second, slow
+  // PWM (~580 Hz) on top of the colour PWM, which flickers and shifts the hue at
+  // low levels. Brightness and gamma come from the app (same as the main light).
+  if (syncAtMs && now - syncAtMs < LED_SYNC_MS) { boardLed(syncRgb[0], syncRgb[1], syncRgb[2], 31); return; }
   syncAtMs = 0;
   if (bs.defPass)                     boardLed(40, 0, 0);    // red: placeholder password
   else if (now - lastInMs < 200)      boardLed(0, 40, 0);    // green: DMX flowing
