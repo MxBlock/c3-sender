@@ -152,7 +152,11 @@ void boardSetup() {
 const uint32_t LED_SYNC_MS = 1500;
 static uint8_t  syncRgb[3];
 static uint32_t syncAtMs = 0;
-void boardLedSync(const uint8_t* rgb) { memcpy(syncRgb, rgb, 3); syncAtMs = millis() | 1; }
+static bool     syncOn = false;
+// v10/v11 bug: "syncAtMs = millis() | 1" made syncAtMs one ms in the future on every
+// even millis(); now - syncAtMs then wrapped to ~4e9, the timeout fired and the LED
+// flipped to the status green, back and forth with every packet.
+void boardLedSync(const uint8_t* rgb) { memcpy(syncRgb, rgb, 3); syncAtMs = millis(); syncOn = true; }
 
 // Called from loop(): button and LED. now = millis(), lastInMs = last DMX frame.
 void boardLoop(uint32_t now, uint32_t lastInMs) {
@@ -166,8 +170,8 @@ void boardLoop(uint32_t now, uint32_t lastInMs) {
   // Global brightness always 31 here: below 31 the APA102 adds a second, slow
   // PWM (~580 Hz) on top of the colour PWM, which flickers and shifts the hue at
   // low levels. Brightness and gamma come from the app (same as the main light).
-  if (syncAtMs && now - syncAtMs < LED_SYNC_MS) { boardLed(syncRgb[0], syncRgb[1], syncRgb[2], 31); return; }
-  syncAtMs = 0;
+  if (syncOn && (int32_t)(now - syncAtMs) < (int32_t)LED_SYNC_MS) { boardLed(syncRgb[0], syncRgb[1], syncRgb[2], 31); return; }
+  syncOn = false;
   if (bs.defPass)                     boardLed(40, 0, 0);    // red: placeholder password
   else if (now - lastInMs < 200)      boardLed(0, 40, 0);    // green: DMX flowing
   else if (bs.nodes)                  boardLed(0, 0, 40);    // blue: nodes there, no browser
