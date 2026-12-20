@@ -136,11 +136,13 @@ function testPattern(ac) {
 export class AudioFeed {
   // onFrame(mag: Float32Array, rms: number, octaves: Float32Array(9)) once per hop, on the main thread.
   // onStop(reason | null) when the feed ends for any reason.
-  constructor({ hopMs, fftSize, onFrame, onStop }) {
+  // onStereo(l, r, sampleRate), optional: raw stereo blocks for the laser (XY).
+  constructor({ hopMs, fftSize, onFrame, onStop, onStereo = null }) {
     this.hopMs = hopMs;
     this.fftSize = fftSize;
     this.onFrame = onFrame;
     this.onStop = onStop;
+    this.onStereo = onStereo;
     this.ac = null;
     this.input = null;
   }
@@ -174,10 +176,29 @@ export class AudioFeed {
       mute.gain.value = 0;
       analyzer.connect(mute).connect(ac.destination);
 
+      // Stereo tap: always two channels in (a mono source is copied to both).
+      let tap = null;
+      if (this.onStereo) {
+        tap = new AudioWorkletNode(ac, "xy-tap", {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [1],
+          channelCount: 2,
+          channelCountMode: "explicit",
+          channelInterpretation: "speakers",
+          processorOptions: { block: 256 },
+        });
+        tap.port.onmessage = (ev) => {
+          if (this.ac === ac && this.onStereo) this.onStereo(ev.data.l, ev.data.r, ac.sampleRate);
+        };
+        tap.connect(mute);
+      }
+
       const input = await spec.open(ac, options);
       if (this.ac !== ac) { input.stop(); return; } // stopped while the dialog was open
       input.onEnded = () => { if (this.ac === ac) this.stop("the audio source ended"); };
       input.node.connect(analyzer);
+      if (tap) input.node.connect(tap);
       this.input = input;
       await ac.resume();
     } catch (err) {

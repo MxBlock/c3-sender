@@ -17,7 +17,8 @@ import { Engine } from "./engine.js";
 import { Devices } from "./devices.js";
 import { SerialRgb, isUsbSerial } from "./serialrgb.js";
 import { ScreenColor } from "./screencolor.js";
-import { Gateway, packet, wifiPacket, CMD } from "./gateway.js";
+import { Gateway, packet, wifiPacket, udpPacket, CMD } from "./gateway.js";
+import { LaserOut } from "./laser.js";
 import { fileInfo, uploadFile } from "./files.js";
 import { flashAvailable, flashFirmware, latestFirmware, reportedVersion } from "./flash.js";
 import { APP_BUILD, BUILTIN_CALCS } from "./generated.js";
@@ -39,6 +40,11 @@ let testTimer = null;
 const gateway = new Gateway({ onMessage: onGatewayMessage, onState: onGatewayState });
 const devices = new Devices($("devices"), gateway);
 const serialRgb = new SerialRgb({ onState: onSerialState });
+// Laser: stereo audio as XY points, ILW-UDP through the gateway (firmware v13+).
+const laser = new LaserOut({
+  send: (ip, port, payload) => gateway.connected && gateway.sendStream(udpPacket(ip, port, payload)),
+});
+const LASER_MIN_FW = 13;
 // T-Dongle-S3: its RGB LED mirrors the main light (sent along with every DMX write).
 devices.ledSync = store.get("ledSync", false);
 $("ledsync").checked = devices.ledSync;
@@ -78,7 +84,9 @@ const feed = new AudioFeed({
   hopMs: HOP_MS,
   fftSize: FFT_SIZE,
   onFrame: (mag, rms, octaves) => engine.push(mag, rms, octaves),
+  onStereo: (l, r, sampleRate) => laser.push(l, r, sampleRate),
   onStop: (reason) => {
+    laser.stop();
     $("start-btn").textContent = "Start";
     $("start-btn").classList.remove("active");
     $("loop-btn").disabled = !engine.hops;
@@ -136,6 +144,7 @@ $("start-btn").addEventListener("click", async () => {
   $("start-btn").classList.add("active");
   $("loop-btn").disabled = false;
   setStatus($("input-status"), `running · ${feed.sampleRate} Hz`);
+  startLaser();
   if (inputSelect.value === "device") fillDevices(); // labels become available after permission
 });
 
@@ -617,6 +626,8 @@ function onGatewayMessage(msg) {
     case "hello":
       clearTimeout(helloTimer);
       gwInfo = msg;
+      if (laser.cfg.enabled && reportedVersion(msg) < LASER_MIN_FW)
+        log(`Laser braucht Gateway-Firmware v${LASER_MIN_FW} (Befehl UDP), läuft: v${reportedVersion(msg)}`);
       $("ledsync-field").hidden = !msg.rgbled;
       $("gw-info").textContent = `${msg.fw} · ${msg.mode === "ap" ? "Access Point" : "Station"} „${msg.ssid}“, Kanal ${msg.ch}, IP ${msg.ip}` +
         (msg.wifi ? "" : " · WLAN nicht verbunden") +
@@ -900,3 +911,74 @@ function updateScreenColorUi() {
 $("sc-enabled").addEventListener("change", (e) => { screenColor.setEnabled(e.target.checked); if (e.target.checked) screenColor.sample(); });
 
 init();
+
+// ---------------------------------------------------------------------------
+// Laser (ILDAWaveX16): stereo audio as an XY picture
+// ---------------------------------------------------------------------------
+
+function startLaser() {
+  if (!laser.cfg.enabled || !feed.running || laser.running) return;
+  if (gwInfo && reportedVersion(gwInfo) < LASER_MIN_FW) {
+    setStatus($("laser-status"), `Gateway-Firmware v${LASER_MIN_FW} nötig`, true);
+    return;
+  }
+  try {
+    // At most ~150 ms of points may wait for the USB link; older ones are dropped.
+    gateway.maxStreamBytes = Math.max(8192, Math.round(laser.cfg.pps * 0.15 * 7.2));
+    laser.start();
+    setStatus($("laser-status"), "läuft");
+  } catch (err) {
+    setStatus($("laser-status"), err.message, true);
+  }
+}
+
+function initLaserUi() {
+  const c = laser.cfg;
+  const nums = ["size", "gain", "offX", "offY", "bright", "blank"];
+  $("laser-enabled").checked = c.enabled;
+  $("laser-ip").value = c.ip;
+  $("laser-pps").value = c.pps;
+  $("laser-holdMs").value = c.holdMs;
+  $("laser-color").value = c.color;
+  for (const k of nums) $("laser-" + k).value = c[k];
+  for (const k of ["swap", "invX", "invY"]) $("laser-" + k).checked = c[k];
+
+  $("laser-enabled").addEventListener("change", (e) => {
+    laser.set("enabled", e.target.checked);
+    if (e.target.checked) startLaser();
+    else { laser.stop(); setStatus($("laser-status"), "aus"); }
+  });
+  $("laser-ip").addEventListener("change", (e) => {
+    const was = laser.running;
+    if (was) laser.stop();
+    laser.set("ip", e.target.value.trim());
+    if (!laser.ip) setStatus($("laser-status"), "IP ungültig", true);
+    else if (was) startLaser();
+  });
+  $("laser-pps").addEventListener("change", (e) => {
+    const v = Math.max(1000, Math.min(100000, Math.round(+e.target.value / 100) * 100)) || 30000;
+    e.target.value = v;
+    laser.set("pps", v);
+  });
+  $("laser-holdMs").addEventListener("change", (e) => {
+    const v = Math.max(10, Math.min(2000, +e.target.value | 0)) || 150;
+    e.target.value = v;
+    laser.set("holdMs", v);
+  });
+  $("laser-color").addEventListener("input", (e) => laser.set("color", e.target.value));
+  for (const k of nums) $("laser-" + k).addEventListener("input", (e) => laser.set(k, +e.target.value));
+  for (const k of ["swap", "invX", "invY"]) $("laser-" + k).addEventListener("change", (e) => laser.set(k, e.target.checked));
+
+  setInterval(() => {
+    if (!laser.running) return;
+    const st = laser.stats, d = gateway.stats.streamDropped;
+    const pts = st.points, blank = st.blanked;
+    setStatus($("laser-status"),
+      `${pts} Punkte/s` + (pts ? ` · ${Math.round(100 * blank / pts)} % dunkel` : "") +
+      (st.failed ? ` · ${st.failed} ohne Gateway` : "") + (d ? ` · ${d} Pakete verworfen (USB-Stau)` : ""),
+      Boolean(st.failed || d));
+    st.points = 0; st.packets = 0; st.failed = 0; st.blanked = 0;
+    gateway.stats.streamDropped = 0;
+  }, 1000);
+}
+initLaserUi();

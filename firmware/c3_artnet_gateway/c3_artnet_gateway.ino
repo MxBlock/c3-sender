@@ -68,7 +68,7 @@
 #endif
 
 // ================= config =================
-#define FW_VERSION 12                   // bump on every release: the web app offers the update when it sees an older one
+#define FW_VERSION 13                   // bump on every release: the web app offers the update when it sees an older one
 #if CONFIG_IDF_TARGET_ESP32S3
 #define BOARD "t-dongle-s3"
 #define HAS_BOARD_UI 1
@@ -99,7 +99,7 @@ bool        apMode = true;
 uint8_t     wifiCh = DEFAULT_CH;
 String      ssid, pass;
 
-uint8_t  rxBuf[700];                   // COBS-encoded bytes of the current frame
+uint8_t  rxBuf[2048];                  // COBS-encoded bytes of the current frame
 uint16_t rxLen = 0;
 bool     rxOverflow = false;
 uint8_t  pkt[18 + 512];
@@ -117,7 +117,7 @@ int      lastErrno = 0;
 uint8_t  nNodes = 0;
 volatile uint32_t pollAtMs = 0;        // != 0: poll at this time (a station just got its IP)
 
-struct Stats { uint32_t in, out, err, bad, noNode, loopUs; };
+struct Stats { uint32_t in, out, err, bad, noNode, loopUs, udpIn, udpErr; };
 Stats    st = {};
 uint32_t lastStatsMs = 0, lastPollMs = 0, lastInMs = 0;
 
@@ -418,6 +418,15 @@ void applyWifi(const uint8_t* b, int n) {
   ESP.restart();
 }
 
+// 0x0B UDP: ip[4] port(u16 LE) payload -> one datagram (laser: ILW-UDP to the DAC).
+void sendUdpRaw(const uint8_t* b, int n) {
+  if (n < 7) { st.bad++; return; }
+  st.udpIn++; lastInMs = millis();
+  udp.beginPacket(IPAddress(b[0], b[1], b[2], b[3]), b[4] | (b[5] << 8));
+  udp.write(b + 6, n - 6);
+  if (!udp.endPacket()) { st.udpErr++; lastErrno = errno; }
+}
+
 void handleFrame(uint8_t* buf, int len) {
   int n = cobsDecode(buf, len);
   if (n < 2) { st.bad++; return; }
@@ -446,6 +455,7 @@ void handleFrame(uint8_t* buf, int len) {
       if (bl >= 3) boardLedSync(body);
 #endif
       break;
+    case 0x0B: sendUdpRaw(body, bl); break;
     default: st.bad++;
   }
 }
@@ -542,16 +552,16 @@ void loop() {
 
   if (now - lastStatsMs >= 1000) {
     lastStatsMs = now;
-    char b[420];
+    char b[480];
     refreshStations();
     int sta = apMode ? WiFi.softAPgetStationNum() : (WiFi.status() == WL_CONNECTED ? 1 : 0);
     char ips[16 * MAX_NODES + 1] = "";           // AP mode: the clients' IPs, so you see who is connected
     int k = 0;
     for (uint8_t i = 0; i < nStations; i++)
       k += snprintf(ips + k, sizeof ips - k, "%s%s", i ? "," : "", IPAddress(stations[i]).toString().c_str());
-    snprintf(b, sizeof b, "{\"t\":\"gw\",\"in\":%u,\"out\":%u,\"err\":%u,\"bad\":%u,\"nonode\":%u,\"nodes\":%u,\"loop\":%u,\"sta\":%d,\"rssi\":%d,\"heap\":%u,\"ips\":\"%s\"}",
+    snprintf(b, sizeof b, "{\"t\":\"gw\",\"in\":%u,\"out\":%u,\"err\":%u,\"bad\":%u,\"nonode\":%u,\"nodes\":%u,\"loop\":%u,\"sta\":%d,\"rssi\":%d,\"heap\":%u,\"udp\":%u,\"udperr\":%u,\"ips\":\"%s\"}",
       (unsigned)st.in, (unsigned)st.out, (unsigned)st.err, (unsigned)st.bad, (unsigned)st.noNode, (unsigned)nNodes, (unsigned)st.loopUs,
-      sta, apMode ? 0 : (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), ips);
+      sta, apMode ? 0 : (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), (unsigned)st.udpIn, (unsigned)st.udpErr, ips);
     sendLine(b);
 #ifdef HAS_BOARD_UI
     publishStatus(sta);

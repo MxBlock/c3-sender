@@ -1,0 +1,107 @@
+// Laser out (web/js/laser.js): resampling, ILW packet layout, blanking.
+//   node tests/laser.test.mjs
+import assert from "node:assert/strict";
+import { LaserOut, pointsPacket, configPacket, controlPacket, parseIp, ILW } from "../web/js/laser.js";
+import { udpPacket, cobsEncode } from "../web/js/gateway.js";
+
+const mem = { data: {}, get(k, f) { return k in this.data ? this.data[k] : f; }, set(k, v) { this.data[k] = v; } };
+
+function capture(cfg = {}) {
+  const sent = [];
+  const laser = new LaserOut({ send: (ip, port, p) => { sent.push({ ip, port, p }); return true; }, storage: mem });
+  Object.assign(laser.cfg, { leadMs: 0, ...cfg });
+  return { laser, sent };
+}
+const points = (sent) => sent.filter((s) => s.p[1] === ILW.POINTS);
+const count = (sent) => points(sent).reduce((n, s) => n + s.p[2], 0);
+const pt = (p, i) => {
+  const dv = new DataView(p.buffer, p.byteOffset);
+  const o = 3 + 7 * i;
+  return { x: dv.getInt16(o, true), y: dv.getInt16(o + 2, true), r: p[o + 4], g: p[o + 5], b: p[o + 6] };
+};
+
+// Packet layouts
+assert.deepEqual([...configPacket(30000)], [0x49, 1, 1, 5, 3, 300 & 255, 300 >> 8]);
+assert.deepEqual([...controlPacket(0)], [0x49, 3, 0]);
+assert.deepEqual(parseIp("192.168.168.53"), [192, 168, 168, 53]);
+assert.equal(parseIp("1.2.3"), null);
+assert.equal(parseIp("1.2.3.256"), null);
+{
+  const p = pointsPacket(Int16Array.of(-32768, 32767), Uint8Array.of(1, 2, 3), 1);
+  assert.deepEqual([...p], [0x49, 2, 1, 0x00, 0x80, 0xff, 0x7f, 1, 2, 3]);
+  assert.throws(() => pointsPacket(new Int16Array(512), new Uint8Array(768), 256));
+}
+// Gateway frame: no zero byte before the delimiter, body = ip port payload
+{
+  const f = udpPacket([10, 0, 0, 2], 45457, Uint8Array.of(0x49, 3, 0));
+  assert.equal(f[f.length - 1], 0);
+  assert.equal(f.subarray(0, -1).indexOf(0), -1);
+  assert.ok(f.length >= 1 + 6 + 3 + 1);
+  assert.ok(cobsEncode);
+}
+
+// Start sends CONFIG first; one second of 48 kHz audio gives `pps` points
+{
+  const { laser, sent } = capture({ pps: 30000, ppp: 100 });
+  laser.start();
+  assert.equal(sent[0].p[1], ILW.CONFIG);
+  assert.equal(sent[0].port, 45457);
+  const sr = 48000, block = 240;
+  for (let k = 0; k < sr / block; k++) {
+    const l = new Float32Array(block), r = new Float32Array(block);
+    for (let i = 0; i < block; i++) { const t = (k * block + i) / sr; l[i] = Math.sin(2 * Math.PI * 100 * t); r[i] = Math.cos(2 * Math.PI * 100 * t); }
+    laser.push(l, r, sr);
+  }
+  laser.stop();
+  assert.ok(Math.abs(count(sent) - 30000) <= 1, "points for 1 s: " + count(sent));
+  assert.ok(points(sent).every((s) => s.p[2] <= 100));
+  assert.equal(sent.at(-1).p[1], ILW.CONTROL);
+  // circle of radius size * 32767, lit
+  const radius = 0.5 * 32767;
+  for (const s of points(sent).slice(5, 10)) for (let i = 0; i < s.p[2]; i++) {
+    const q = pt(s.p, i);
+    assert.ok(Math.abs(Math.hypot(q.x, q.y) - radius) < radius * 0.02, `on the circle: ${q.x},${q.y}`);
+    assert.deepEqual([q.r, q.g, q.b], [0, 255, 0]);
+  }
+}
+
+// Left = X, right = Y; swap and invert
+{
+  const { laser, sent } = capture({ pps: 48000, ppp: 10, size: 1 });
+  laser.start();
+  laser.push(new Float32Array(20).fill(0.5), new Float32Array(20).fill(-0.25), 48000);
+  laser.flush();
+  const q = pt(points(sent)[1].p, 0);
+  assert.equal(q.x, Math.round(0.5 * 32767));
+  assert.equal(q.y, Math.round(-0.25 * 32767));
+  laser.cfg.swap = true; laser.cfg.invY = true;
+  laser.push(new Float32Array(20).fill(0.5), new Float32Array(20).fill(-0.25), 48000);
+  laser.flush();
+  const q2 = pt(points(sent).at(-1).p, 0);
+  assert.equal(q2.x, Math.round(-0.25 * 32767));
+  assert.equal(q2.y, Math.round(-0.5 * 32767));
+}
+
+// Silence blanks after holdMs, sound lights it again at once
+{
+  const { laser, sent } = capture({ pps: 10000, ppp: 50, holdMs: 100, blank: 0.02 });
+  laser.start();
+  laser.push(new Float32Array(48000 * 0.3), new Float32Array(48000 * 0.3), 48000); // 300 ms silence
+  laser.flush();
+  const all = points(sent).flatMap((s) => Array.from({ length: s.p[2] }, (_, i) => pt(s.p, i)));
+  const firstDark = all.findIndex((q) => q.g === 0);
+  assert.ok(Math.abs(firstDark - 1000) <= 2, "dark after 100 ms: " + firstDark);
+  assert.ok(all.slice(firstDark).every((q) => q.g === 0));
+  laser.push(new Float32Array(48).fill(0.5), new Float32Array(48).fill(0.5), 48000);
+  laser.flush();
+  assert.equal(pt(points(sent).at(-1).p, 0).g, 255);
+}
+
+// Lead-in: blanked centre points before the audio
+{
+  const { laser, sent } = capture({ pps: 30000, leadMs: 60, ppp: 255 });
+  laser.start();
+  assert.equal(count(sent), 1800);
+  assert.ok(points(sent).every((s) => pt(s.p, 0).g === 0));
+}
+console.log("laser tests ok");

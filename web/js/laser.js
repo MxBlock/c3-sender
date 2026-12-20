@@ -1,0 +1,213 @@
+// Laser out: stereo audio as an XY picture on an ILDAWaveX16 laser DAC.
+//
+//   AudioFeed.onStereo(l, r, sampleRate) --> LaserOut.push()
+//     --> resampled to the point rate, left = X, right = Y
+//     --> ILW-UDP POINTS packets --> gateway (C3 / T-Dongle) --> UDP --> DAC
+//
+// ILW-UDP v1 (ILDAWaveX16 firmware, port 45457): the sender sets the pace,
+// the DAC buffers a few tens of milliseconds and plays at its own clock.
+//   CONFIG   0x49 0x01 version fmt flags pps/100(u16 LE)
+//   POINTS   0x49 0x02 count point[count]           (count <= 255)
+//   CONTROL  0x49 0x03 command                      (0 = stop)
+// Point format XYRGB8: x(i16 LE) y(i16 LE) r g b.
+//
+// Safety: the picture size is limited (size), and the beam is blanked after
+// `holdMs` of silence, so a quiet input never parks a lit dot on one spot.
+// The DAC also clamps every rate to its own saved scanner limit.
+
+import { store } from "./store.js";
+
+export const ILW = {
+  MAGIC: 0x49,
+  CONFIG: 1, POINTS: 2, CONTROL: 3,
+  VERSION: 1,
+  FMT_XYRGB8: 5,
+  CFG_OUTPUT_ENABLE: 0x01, CFG_CLEAR_BUFFER: 0x02,
+  CMD_STOP: 0,
+  PORT: 45457,
+};
+const POINT_BYTES = 7;
+
+export const LASER_DEFAULTS = {
+  enabled: false,
+  ip: "192.168.168.53",
+  port: ILW.PORT,
+  pps: 30000,
+  ppp: 128,          // points per packet (one UDP datagram)
+  size: 0.5,         // 0..1 of the full DAC range
+  gain: 1,           // input gain before size
+  offX: 0, offY: 0,  // -1..1 of the full range
+  swap: false, invX: false, invY: false,
+  color: "#00ff00",
+  bright: 1,         // 0..1
+  blank: 0.02,       // input level (0..1) below which the beam goes dark
+  holdMs: 150,       // ... after this long
+  leadMs: 60,        // blanked points sent ahead at start: margin against browser hiccups
+};
+
+export function configPacket(pps, flags = ILW.CFG_OUTPUT_ENABLE | ILW.CFG_CLEAR_BUFFER) {
+  const pps100 = Math.max(1, Math.min(65535, Math.round(pps / 100)));
+  return Uint8Array.of(ILW.MAGIC, ILW.CONFIG, ILW.VERSION, ILW.FMT_XYRGB8, flags, pps100 & 0xff, pps100 >> 8);
+}
+
+export function controlPacket(cmd) {
+  return Uint8Array.of(ILW.MAGIC, ILW.CONTROL, cmd);
+}
+
+// pts: Int16Array [x, y, ...] and Uint8Array [r, g, b, ...] of `n` points.
+export function pointsPacket(xy, rgb, n) {
+  if (n < 1 || n > 255) throw new Error("ILW POINTS: 1..255 points");
+  const out = new Uint8Array(3 + n * POINT_BYTES);
+  out[0] = ILW.MAGIC; out[1] = ILW.POINTS; out[2] = n;
+  const dv = new DataView(out.buffer);
+  for (let i = 0, o = 3; i < n; i++, o += POINT_BYTES) {
+    dv.setInt16(o, xy[2 * i], true);
+    dv.setInt16(o + 2, xy[2 * i + 1], true);
+    out[o + 4] = rgb[3 * i];
+    out[o + 5] = rgb[3 * i + 1];
+    out[o + 6] = rgb[3 * i + 2];
+  }
+  return out;
+}
+
+export function parseIp(text) {
+  const m = /^\s*(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\s*$/.exec(text || "");
+  if (!m) return null;
+  const ip = m.slice(1).map(Number);
+  return ip.every((v) => v <= 255) ? ip : null;
+}
+
+function hexRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+  const v = m ? parseInt(m[1], 16) : 0x00ff00;
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+}
+
+const clamp16 = (v) => (v > 32767 ? 32767 : v < -32768 ? -32768 : Math.round(v));
+
+export class LaserOut {
+  // send(ip4, port, payload: Uint8Array) -> bool   (false: not sent)
+  constructor({ send, storage = store }) {
+    this.sendUdp = send;
+    this.storage = storage;
+    this.cfg = { ...LASER_DEFAULTS, ...storage.get("laser", {}) };
+    this.running = false;
+    this.resetStream();
+    this.stats = { points: 0, packets: 0, failed: 0, blanked: 0 };
+  }
+
+  set(key, value) {
+    this.cfg[key] = value;
+    this.storage.set("laser", this.cfg);
+    if (this.running && key === "pps") this.sendConfig();
+  }
+
+  resetStream() {
+    this.pos = 0;            // read position (input samples) into [prev, block...]
+    this.prevL = 0;
+    this.prevR = 0;
+    this.quietPts = 0;       // points in a row below the blank level
+    this.n = 0;              // points waiting in the current packet
+    this.xy = new Int16Array(2 * 255);
+    this.rgb = new Uint8Array(3 * 255);
+    this.lastX = 0;
+    this.lastY = 0;
+  }
+
+  get ip() { return parseIp(this.cfg.ip); }
+
+  sendConfig() {
+    const ip = this.ip;
+    if (!ip) return false;
+    return this.sendUdp(ip, this.cfg.port, configPacket(this.cfg.pps));
+  }
+
+  start() {
+    if (!this.ip) throw new Error("Laser: ungültige IP-Adresse");
+    this.resetStream();
+    this.running = true;
+    this.stats = { points: 0, packets: 0, failed: 0, blanked: 0 };
+    this.sendConfig();
+    // A blanked lead-in at the centre: the DAC then runs this far ahead of
+    // the browser and rides out short main-thread stalls.
+    const lead = Math.round(this.cfg.pps * this.cfg.leadMs / 1000);
+    for (let i = 0; i < lead; i++) this.emit(this.offsetX(), this.offsetY(), false);
+    this.flush();
+  }
+
+  stop() {
+    if (!this.running) return;
+    this.flush();
+    this.running = false;
+    const ip = this.ip;
+    if (ip) this.sendUdp(ip, this.cfg.port, controlPacket(ILW.CMD_STOP));
+  }
+
+  offsetX() { return clamp16(this.cfg.offX * 32767); }
+  offsetY() { return clamp16(this.cfg.offY * 32767); }
+
+  // One block of stereo audio (any length, any sample rate).
+  push(l, r, sampleRate) {
+    if (!this.running || l.length === 0) return;
+    const c = this.cfg;
+    const step = sampleRate / c.pps;              // input samples per point
+    const amp = 32767 * c.size * c.gain;
+    const ox = c.offX * 32767, oy = c.offY * 32767;
+    const sx = c.invX ? -1 : 1, sy = c.invY ? -1 : 1;
+    const holdPts = Math.round(c.pps * c.holdMs / 1000);
+    const n = l.length;
+    // Combined sequence: index 0 = last sample of the previous block,
+    // index k = l[k - 1]. Interpolate linearly between neighbours.
+    let pos = this.pos;
+    while (pos < n) {
+      const i = Math.floor(pos), f = pos - i;
+      const l0 = i === 0 ? this.prevL : l[i - 1], l1 = l[i];
+      const r0 = i === 0 ? this.prevR : r[i - 1], r1 = r[i];
+      let a = l0 + (l1 - l0) * f;
+      let b = r0 + (r1 - r0) * f;
+      if (c.swap) { const t = a; a = b; b = t; }
+      const level = Math.max(Math.abs(a), Math.abs(b));
+      this.quietPts = level < c.blank ? this.quietPts + 1 : 0;
+      const lit = this.quietPts < holdPts;
+      this.emit(clamp16(ox + sx * a * amp), clamp16(oy + sy * b * amp), lit);
+      pos += step;
+    }
+    this.pos = pos - n;
+    this.prevL = l[n - 1];
+    this.prevR = r[n - 1];
+  }
+
+  emit(x, y, lit) {
+    const i = this.n;
+    this.xy[2 * i] = x;
+    this.xy[2 * i + 1] = y;
+    if (lit) {
+      const [cr, cg, cb] = this.rgbCache();
+      this.rgb[3 * i] = cr; this.rgb[3 * i + 1] = cg; this.rgb[3 * i + 2] = cb;
+    } else {
+      this.rgb[3 * i] = 0; this.rgb[3 * i + 1] = 0; this.rgb[3 * i + 2] = 0;
+      this.stats.blanked++;
+    }
+    this.lastX = x; this.lastY = y;
+    if (++this.n >= Math.max(1, Math.min(255, this.cfg.ppp | 0))) this.flush();
+  }
+
+  rgbCache() {
+    const key = this.cfg.color + "|" + this.cfg.bright;
+    if (this._rgbKey !== key) {
+      const k = Math.max(0, Math.min(1, this.cfg.bright));
+      this._rgb = hexRgb(this.cfg.color).map((v) => Math.round(v * k));
+      this._rgbKey = key;
+    }
+    return this._rgb;
+  }
+
+  flush() {
+    if (this.n === 0) return;
+    const ip = this.ip;
+    const pkt = pointsPacket(this.xy, this.rgb, this.n);
+    if (ip && this.sendUdp(ip, this.cfg.port, pkt)) { this.stats.packets++; this.stats.points += this.n; }
+    else this.stats.failed += this.n;
+    this.n = 0;
+  }
+}

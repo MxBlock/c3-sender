@@ -128,9 +128,31 @@ Läuft unabhängig vom C3; beide Ausgänge können gleichzeitig aktiv sein.
 | `0x05` FREAD `name\0` | Datei aus LittleFS als `fbegin` / `fdata` (Base64, 768 B) / `fend` |
 | `0x06`–`0x08` FWBEGIN/FWDATA/FWEND | Datei schreiben, je Chunk (512 B) ein `fack` mit dem Offset, erst `name.tmp`, dann umbenennen |
 | `0x09` FINFO `name\0` | `{"t":"finfo","size"}`, −1 = fehlt |
+| `0x0B` UDP | `ip[4] port(u16 LE) payload[n]` → ein UDP-Datagramm (ab v13, für den Laser: ILW-UDP an den DAC). Empfangspuffer 2048 B, also bis 255 Punkte pro Paket |
 | C3 → Browser | eine JSON-Zeile pro Nachricht: `hello`, `node`, `gone` (Knoten 16 s ohne ArtPollReply), `stats` (weitergeleitete Knoten-Stats von UDP 6455), `gw` (1/s), `log` |
 
 Der Browser rendert die DMX-Daten selbst. Der C3 macht nur den Art-Net-Rahmen. Neue Geräte oder Layouts brauchen deshalb kein Reflash.
+
+## Laser: Audio als XY auf dem ILDAWaveX16 (Branch `laser`)
+
+```
+Audio (Stereo) ─► xy-tap-Worklet ─► laser.js: links = X, rechts = Y, auf Punktrate umgerechnet
+               ─► ILW-UDP-POINTS (XYRGB8) ─► Gateway 0x0B UDP ─► WLAN ─► ILDAWaveX16 :45457
+```
+
+| Teil | Was |
+|---|---|
+| `web/js/laser.js` | Umrechnung (lineare Interpolation, beliebige Abtastrate → Punkte/s), ILW-Pakete, Dunkeltastung bei Stille, 60 ms dunkler Vorlauf als Polster gegen Ruckler im Browser |
+| `web/js/analyzer-worklet.js` | zweiter Prozessor `xy-tap`: rohe Stereo-Blöcke (256 Samples), Mono wird auf beide Kanäle kopiert |
+| `web/js/gateway.js` | `udpPacket()` und `sendStream()`: Punktpakete bleiben in Reihenfolge, nur ein Rückstau über ~150 ms wird vom ältesten Ende her verworfen (Licht-Frames gewinnen weiter nur als neuester) |
+| Firmware v13 | Befehl `0x0B`, `rxBuf` 700 → 2048 B, `gw`-Zeile zählt `udp`/`udperr` |
+| `tests/laser.test.mjs` | `node tests/laser.test.mjs`, ohne Pakete |
+
+Panel **Laser** in der App: DAC-IP, Punkte/s, Größe, Verstärkung, Versatz, Tauschen/Spiegeln, Farbe, Helligkeit, Dunkel-Schwelle und -Zeit. Startet und stoppt mit dem Audio. Beim Stopp geht ILW `STOP` raus.
+
+**Warum ILW-UDP und nicht Ether Dream:** Ether Dream läuft über TCP mit Antwort pro Datenpaket. Das ILDAWave braucht dafür rund 30 ms pro Paket, Clients wie Modulaser halten nur 1.799 Punkte vor, also flackert und stockt es. ILW-UDP wird vom Sender getaktet. Gemessen direkt per UDP (Node, ohne Gateway): 6 s bei 30 kpps, 182.100 Punkte gesendet und angekommen, 0 Unterläufe, 0 verworfen.
+
+**Grenzen:** Die Punktrate muss unter dem Scanner-Limit des DAC liegen (Web-Oberfläche, Standard 30 kpps). Darüber spielt der DAC langsamer als gesendet und verwirft Punkte. Die Uhren von Soundkarte und DAC laufen nicht exakt gleich. Auf Dauer wandert der Puffer ein wenig, eine Nachregelung fehlt noch. Das Gateway muss den DAC per WLAN erreichen. Der Weg über WLAN ist noch nicht gemessen.
 
 ## Latenz / Rate (Abschätzung, nicht gemessen)
 

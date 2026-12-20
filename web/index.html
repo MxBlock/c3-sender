@@ -154,6 +154,32 @@
   </div>
 
   <div class="panel">
+    <div class="row">
+      <h2>Laser (ILDAWaveX16, Audio als XY)</h2>
+      <label class="field"><input type="checkbox" id="laser-enabled"> senden</label>
+      <label class="field">DAC-IP <input id="laser-ip" type="text" style="width:9em" spellcheck="false"></label>
+      <label class="field">Punkte/s <input id="laser-pps" type="number" min="1000" max="100000" step="1000" style="width:6em"></label>
+      <span class="status" id="laser-status"></span>
+    </div>
+    <div class="row">
+      <label class="field">Größe <input id="laser-size" type="range" min="0" max="1" step="0.01"></label>
+      <label class="field">Verstärkung <input id="laser-gain" type="range" min="0.25" max="8" step="0.05"></label>
+      <label class="field">X-Versatz <input id="laser-offX" type="range" min="-1" max="1" step="0.01"></label>
+      <label class="field">Y-Versatz <input id="laser-offY" type="range" min="-1" max="1" step="0.01"></label>
+    </div>
+    <div class="row">
+      <label class="field"><input type="checkbox" id="laser-swap"> X&harr;Y tauschen</label>
+      <label class="field"><input type="checkbox" id="laser-invX"> X spiegeln</label>
+      <label class="field"><input type="checkbox" id="laser-invY"> Y spiegeln</label>
+      <label class="field">Farbe <input id="laser-color" type="color"></label>
+      <label class="field">Helligkeit <input id="laser-bright" type="range" min="0" max="1" step="0.01"></label>
+      <label class="field">Dunkel unter <input id="laser-blank" type="range" min="0" max="0.2" step="0.005"></label>
+      <label class="field">nach ms <input id="laser-holdMs" type="number" min="10" max="2000" step="10" style="width:5em"></label>
+    </div>
+    <div class="hint">Stereo als Bild wie am Oszilloskop: <b>links = X, rechts = Y</b>, umgerechnet auf die Punktrate. Läuft über das Gateway (Befehl <code>0x0B</code>, ab Firmware v13) als ILW-UDP an Port 45457 des DAC. Das Gateway muss den DAC erreichen, z.&nbsp;B. das Board per WLAN im Gateway-Netz. Bei Stille (beide Kanäle unter &bdquo;Dunkel unter&ldquo;) geht der Strahl nach der eingestellten Zeit aus, damit kein Punkt stehen bleibt. Der DAC begrenzt die Punktrate zusätzlich auf sein gespeichertes Scanner-Limit. Startet und stoppt mit dem Audio.</div>
+  </div>
+
+  <div class="panel">
     <h2>Gateway-Log</h2>
     <pre id="gw-log"></pre>
   </div>

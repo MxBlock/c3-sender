@@ -163,3 +163,37 @@ class HopAnalyzer extends AudioWorkletProcessor {
 }
 
 registerProcessor("hop-analyzer", HopAnalyzer);
+
+// Raw stereo tap for the laser (XY): posts { l, r } Float32Array blocks of
+// `block` frames, left and right exactly as they arrived. A mono source
+// gives l === r (a diagonal line). Output is silence.
+class XyTap extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    const { block = 256 } = (options && options.processorOptions) || {};
+    this.block = block;
+    this.l = new Float32Array(block);
+    this.r = new Float32Array(block);
+    this.n = 0;
+  }
+
+  process(inputs) {
+    const input = inputs[0];
+    if (!input || input.length === 0) return true;
+    const L = input[0];
+    const R = input.length > 1 ? input[1] : input[0];
+    for (let i = 0; i < L.length; i++) {
+      this.l[this.n] = L[i];
+      this.r[this.n] = R[i];
+      if (++this.n === this.block) {
+        this.port.postMessage({ l: this.l, r: this.r }, [this.l.buffer, this.r.buffer]);
+        this.l = new Float32Array(this.block);
+        this.r = new Float32Array(this.block);
+        this.n = 0;
+      }
+    }
+    return true;
+  }
+}
+
+registerProcessor("xy-tap", XyTap);
