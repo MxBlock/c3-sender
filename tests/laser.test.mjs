@@ -125,3 +125,38 @@ assert.equal(parseIp("1.2.3.256"), null);
   assert.ok(points(sent).every((s) => pt(s.p, 0).g === 0));
 }
 console.log("laser tests ok");
+
+// Shape modes: right point rate, inside the range, no big jumps (galvo safety)
+{
+  const { LASER_MODES, fft } = await import("../web/js/laser-shapes.js");
+  // FFT sanity: a bin-aligned sine lands in its bin
+  const re = Float32Array.from({ length: 64 }, (_, i) => Math.sin(2 * Math.PI * 5 * i / 64)), im = new Float32Array(64);
+  fft(re, im);
+  const mags = Array.from(re, (v, i) => Math.hypot(v, im[i]));
+  assert.equal(mags.indexOf(Math.max(...mags.slice(0, 32))), 5);
+
+  for (const [mode] of LASER_MODES.filter(([m]) => m !== "xy")) {
+    const { laser, sent } = capture({ pps: 30000, ppp: 200, size: 0.6, mode, rainbow: mode === "star" });
+    laser.start();
+    const sr = 48000, block = 128;
+    for (let n = 0; n < sr; n += block) {
+      const l = new Float32Array(block), r = new Float32Array(block);
+      for (let i = 0; i < block; i++) {
+        const t = (n + i) / sr;
+        l[i] = 0.4 * Math.sin(2 * Math.PI * 110 * t) * (1 + Math.sin(2 * Math.PI * 2 * t)) / 2 + 0.2 * Math.sin(2 * Math.PI * 2500 * t);
+        r[i] = l[i];
+      }
+      laser.push(l, r, sr);
+    }
+    laser.stop();
+    const all = points(sent).flatMap((s) => Array.from({ length: s.p[2] }, (_, i) => pt(s.p, i)));
+    assert.ok(Math.abs(all.length - 30000) <= 1, `${mode}: points ${all.length}`);
+    let maxStep = 0, lit = 0;
+    for (let i = 1; i < all.length; i++) maxStep = Math.max(maxStep, Math.hypot(all[i].x - all[i - 1].x, all[i].y - all[i - 1].y));
+    for (const q of all) if (q.r || q.g || q.b) lit++;
+    assert.ok(maxStep < 2500, `${mode}: max step ${maxStep.toFixed(0)}`);
+    assert.ok(lit > 29000, `${mode}: lit ${lit}`);
+    assert.ok(all.every((q) => Math.abs(q.x) <= 0.6 * 32767 + 1 && Math.abs(q.y) <= 0.6 * 32767 + 1), `${mode}: inside size`);
+    console.log(`  ${mode}: max step ${maxStep.toFixed(0)}`);
+  }
+}

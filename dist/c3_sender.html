@@ -289,6 +289,7 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
     <div class="row">
       <h2>Laser (ILDAWaveX16, Audio als XY)</h2>
       <label class="field"><input type="checkbox" id="laser-enabled"> senden</label>
+      <label class="field">Modus <select id="laser-mode"></select></label>
       <label class="field">DAC-IP <input id="laser-ip" type="text" style="width:9em" spellcheck="false"></label>
       <label class="field">Punkte/s <input id="laser-pps" type="number" min="1000" max="100000" step="1000" style="width:6em"></label>
       <span class="status" id="laser-status"></span>
@@ -305,6 +306,7 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
       <label class="field"><input type="checkbox" id="laser-invX"> X spiegeln</label>
       <label class="field"><input type="checkbox" id="laser-invY"> Y spiegeln</label>
       <label class="field">Farbe <input id="laser-color" type="color"></label>
+      <label class="field"><input type="checkbox" id="laser-rainbow"> Regenbogen</label>
       <label class="field">Helligkeit <input id="laser-bright" type="range" min="0" max="1" step="0.01"></label>
       <label class="field">Dunkel unter <input id="laser-blank" type="range" min="0" max="0.2" step="0.005"></label>
       <label class="field">nach ms <input id="laser-holdMs" type="number" min="10" max="2000" step="10" style="width:5em"></label>
@@ -339,7 +341,7 @@ const BUILTIN_CALCS = {
  "rave": "// Flash on every onset, then fade out. The fade speed follows the averaged\n// loudness of the passage: loud passages fade faster, quiet ones slower.\n// Quiet passages are also pushed down by a gamma curve, so weak onsets vanish\n// instead of flickering. The fade runs after the gamma curve, so \"Decay\" is\n// the half-life you actually see.\n//\n// Rave version (hardtechno, hardstyle, hardcore): while a kick/bass is\n// running, the flash follows the kick instead of all onsets, so off-beat\n// hi-hats, claps and leads do not flash in between. In breakdowns without\n// bass it falls back to all onsets (melody, vocals, risers).\n// In this music \"bass is there\" and \"the mix is dense\" go together, so the\n// bass presence alone decides; no separate density measure needed.\n//\n// v2: the kick only GATES the onsets, it no longer replaces them. The flash\n// height still comes from the onset (which peaks at every kick anyway); the\n// kick only decides whether an onset may pass. v1 used the kick height itself,\n// which a first kick after silence (bass rising from 0) normalised to 1, so\n// every later kick showed as ~0.5 and was crushed further by gamma.\n\nconst BASS_LO = 30, BASS_HI = 150; // Hz, kick + bassline\nconst BASS_ATTACK_MS = 150;        // bass hit = bass rising above its last ~150 ms\nconst BASS_LEVEL_MS = 1000;        // smoothing for \"is there bass at all\"\nconst PROFILE_MS = 60000;          // half-life of the bass \"loud-part level\" (peak hold)\nconst GATE_HOLD_MS = 40;           // gate stays open this long after a kick (onset/kick timing jitter)\n\nexport const params = {\n  decay: {\n    label: \"Decay\", value: 200, min: 0, max: 1000, step: 10, unit: \"ms\",\n    hint: \"Visible half-life of the fade at medium averaged loudness. Loud passages fade up to 2x faster, quiet ones hold up to 2x longer.\",\n  },\n  energyAvg: {\n    label: \"Energy averaging\", value: 4000, min: 0, max: 8000, step: 250, unit: \"ms\",\n    hint: \"How slowly the loudness average (which drives fade speed and gamma) follows the music. Larger = steadier, a single loud hit barely moves it.\",\n  },\n  gamma: {\n    label: \"Gamma (quiet passages)\", value: 3.4, min: 1, max: 5, step: 0.1,\n    hint: \"flash ^ gamma. Slides from 1 (loud: linear, full spread) up to this value (quiet: weak onsets crushed).\",\n  },\n  bassFocus: {\n    label: \"Kick focus\", value: 0.8, min: 0, max: 1, step: 0.05,\n    hint: \"How hard onsets between kicks are suppressed while bass is running. 0 = all onsets (original), 1 = only onsets on a kick.\",\n  },\n  gateThr: {\n    label: \"Kick threshold\", value: 0.3, min: 0.05, max: 0.9, step: 0.05,\n    hint: \"Kick value (see plot) above which the gate opens fully. Lower = more onsets pass.\",\n  },\n  hue: { label: \"Hue\", value: 280, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib }) {\n  const clamp01 = x => Math.min(1, Math.max(0, x));\n\n  const onset = lib.onset();         // 0..1, spikes when the spectrum suddenly grows\n  const loudness = lib.normalizer(); // rms relative to its own recent peak, 0..1\n  const average = lib.smoother();\n  const bassAvg = lib.smoother();\n  const bassHitNorm = lib.normalizer();\n  let light = 0;                     // already gamma-corrected (output space)\n  const gateHold = lib.follower(GATE_HOLD_MS);\n  let bassLvl = 0, bassPeak = 0;     // own smoothing from 0: a first transient cannot set the peak\n\n  return (frame, p) => {\n    const hit = onset(frame.mag);\n    const energy = loudness(frame.rms);\n\n    // Slow loudness average drives both gamma and fade speed.\n    const level = average(energy, Math.max(p.energyAvg, 1));\n    const gamma = lib.lerp(p.gamma, 1, level);\n\n    // Half-life factor 2x .. 1x .. 0.5x for level 0 .. 0.5 .. 1.\n    // Clamp to 1 ms so Decay = 0 means \"instant off\" instead of 0/0.\n    const halfLife = Math.max(p.decay * Math.pow(2, 1 - 2 * level), 1);\n\n    // -- kick: bass rising above its recent level -----------------------------\n    const bass = frame.band(BASS_LO, BASS_HI);\n    const kick = bassHitNorm(Math.max(0, bass - bassAvg(bass, BASS_ATTACK_MS)));\n\n    // -- is bass running? level relative to its loud-part level ---------------\n    bassLvl = bass + (bassLvl - bass) * lib.decay(BASS_LEVEL_MS);\n    bassPeak = Math.max(bassLvl, bassPeak * lib.decay(PROFILE_MS));\n    const bassThere = bassPeak > 0 ? clamp01((bassLvl / bassPeak - 0.15) / 0.35) : 0; // 0 below -16 dB, 1 from -6 dB\n\n    // -- gate: onsets pass on a kick, are damped between kicks ---------------\n    const gate = gateHold(clamp01(kick / Math.max(p.gateThr, 1e-3)));\n    const kickWeight = p.bassFocus * bassThere;\n    const trigger = hit * lib.lerp(1, gate, kickWeight);\n\n    light = Math.max(Math.pow(trigger, gamma), light * lib.decay(halfLife));\n\n    return {\n      light,\n      hue: p.hue,\n      plots: { onset: hit, kick, gate, \"bass there\": bassThere, \"energy avg\": level, trigger },\n    };\n  };\n}\n",
  "spectrum-color": "// Color from the spectrum: bass drives red, mids drive green, treble drives\n// blue. Shows how to return a direct { rgb } instead of brightness + hue.\n\nexport const params = {\n  lowMid:   { label: \"Bass / mid split\", value: 250, min: 60, max: 1000, step: 10, unit: \"Hz\" },\n  midHigh:  { label: \"Mid / treble split\", value: 2500, min: 500, max: 8000, step: 50, unit: \"Hz\" },\n  release:  { label: \"Release\", value: 120, min: 0, max: 1000, step: 10, unit: \"ms\" },\n  contrast: { label: \"Contrast\", value: 2, min: 0.5, max: 4, step: 0.1, hint: \"Exponent on each channel: higher = only the peaks light up.\" },\n};\n\nexport function create({ lib }) {\n  const channels = [0, 1, 2].map(() => ({ gain: lib.normalizer(8000), envelope: lib.follower() }));\n\n  return (frame, p) => {\n    const edges = [30, p.lowMid, p.midHigh, 12000];\n    const rgb = channels.map((c, i) => {\n      const level = c.gain(frame.band(edges[i], edges[i + 1]));\n      return Math.pow(c.envelope(level, p.release), p.contrast);\n    });\n    return { rgb, plots: { bass: rgb[0], mid: rgb[1], treble: rgb[2] } };\n  };\n}\n"
 };
-const APP_BUILD = {"date":"2026-12-21","hash":"4411dbc"};
+const APP_BUILD = {"date":"2026-12-21","hash":"5f42880"};
 
 return { WORKLET_SRC, BUILTIN_CALCS, APP_BUILD };
 })();
@@ -2356,6 +2358,264 @@ class ScreenColor {
 return { ScreenColor };
 })();
 
+// ===== laser-shapes.js =====
+const __laser_shapes = (() => {
+// Laser display modes besides plain XY: one frame at a time is built from the
+// latest audio (unit coordinates -1..1) and then drawn point by point.
+// Every frame is a closed path (open curves are drawn there and back), so the
+// scanners never jump between the end of one frame and the start of the next.
+
+const LASER_MODES = [
+  ["xy", "Oszilloskop XY (L = X, R = Y)"],
+  ["wave", "Wellenform (Linie)"],
+  ["waveCircle", "Wellenform als Kreis"],
+  ["specLine", "Spektrum als Linie"],
+  ["specCircle", "Spektrum als Kreis"],
+  ["star", "Puls-Stern (Bass)"],
+  ["lissajous", "Lissajous (tanzt zur Musik)"],
+  ["spiral", "Spirale (Pegel)"],
+];
+
+const FFT_N = 1024;
+const HIST = 4096;
+
+// In-place radix-2 FFT, re/im of length n (power of two).
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const a = -2 * Math.PI / len, wr = Math.cos(a), wi = Math.sin(a);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const p = i + k, q = p + len / 2;
+        const tr = re[q] * cr - im[q] * ci, ti = re[q] * ci + im[q] * cr;
+        re[q] = re[p] - tr; im[q] = im[p] - ti;
+        re[p] += tr; im[p] += ti;
+        const nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr;
+      }
+    }
+  }
+}
+
+// Points along a polyline (closed: back to the first vertex) at equal spacing.
+function resample(vx, vy, closed, n, out) {
+  const m = vx.length;
+  const segs = closed ? m : m - 1;
+  const cum = new Float64Array(segs + 1);
+  for (let i = 0; i < segs; i++) {
+    const j = (i + 1) % m;
+    cum[i + 1] = cum[i] + Math.hypot(vx[j] - vx[i], vy[j] - vy[i]);
+  }
+  const total = cum[segs];
+  let s = 0;
+  for (let k = 0; k < n; k++) {
+    const d = total > 1e-9 ? (closed ? k / n : k / Math.max(1, n - 1)) * total : 0;
+    while (s < segs - 1 && cum[s + 1] < d) s++;
+    const len = cum[s + 1] - cum[s];
+    const f = len > 1e-12 ? (d - cum[s]) / len : 0;
+    const j = (s + 1) % m;
+    out[2 * k] = vx[s] + (vx[j] - vx[s]) * f;
+    out[2 * k + 1] = vy[s] + (vy[j] - vy[s]) * f;
+  }
+  return out;
+}
+
+// Open curve -> closed there-and-back path (no jump at the frame seam).
+function pingPong(vx, vy) {
+  const m = vx.length;
+  const x = new Float32Array(2 * m - 2), y = new Float32Array(2 * m - 2);
+  for (let i = 0; i < m; i++) { x[i] = vx[i]; y[i] = vy[i]; }
+  for (let i = 1; i < m - 1; i++) { x[m - 1 + i] = vx[m - 1 - i]; y[m - 1 + i] = vy[m - 1 - i]; }
+  return [x, y];
+}
+
+const clamp1 = (v) => (v < -1 ? -1 : v > 1 ? 1 : v);
+
+class ShapeEngine {
+  constructor() {
+    this.hist = new Float32Array(HIST);   // mono history (ring)
+    this.at = 0;
+    this.bands = new Float32Array(32);    // smoothed 0..1
+    this.re = new Float32Array(FFT_N);
+    this.im = new Float32Array(FFT_N);
+    this.win = Float32Array.from({ length: FFT_N }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (FFT_N - 1)));
+    this.sampleRate = 48000;
+    this.time = 0;
+    this.rot = 0;
+    this.bass = 0;
+    this.level = 0;
+    this.env = 0;
+  }
+
+  feed(l, r, sampleRate) {
+    this.sampleRate = sampleRate;
+    const h = this.hist;
+    let at = this.at, peak = 0;
+    for (let i = 0; i < l.length; i++) {
+      const v = 0.5 * (l[i] + r[i]);
+      h[at] = v; at = (at + 1) & (HIST - 1);
+      const a = Math.max(Math.abs(l[i]), Math.abs(r[i]));
+      if (a > peak) peak = a;
+    }
+    this.at = at;
+    this.peak = peak;
+    this.env = peak > this.env ? peak : this.env * Math.exp(-l.length / sampleRate / 3);
+    this.level += (peak - this.level) * 0.3;
+  }
+
+  // Last n mono samples, oldest first.
+  recent(n, out = new Float32Array(n)) {
+    const h = this.hist;
+    let p = (this.at - n + HIST) & (HIST - 1);
+    for (let i = 0; i < n; i++) { out[i] = h[p]; p = (p + 1) & (HIST - 1); }
+    return out;
+  }
+
+  analyse(dt) {
+    const x = this.recent(FFT_N, this.re);
+    for (let i = 0; i < FFT_N; i++) x[i] *= this.win[i];
+    this.im.fill(0);
+    fft(this.re, this.im);
+    const nb = this.bands.length, sr = this.sampleRate;
+    const f0 = 40, f1 = Math.min(16000, sr / 2);
+    const binHz = sr / FFT_N;
+    let bass = 0;
+    for (let b = 0; b < nb; b++) {
+      const lo = f0 * Math.pow(f1 / f0, b / nb), hi = f0 * Math.pow(f1 / f0, (b + 1) / nb);
+      const i0 = Math.max(1, Math.floor(lo / binHz)), i1 = Math.max(i0 + 1, Math.ceil(hi / binHz));
+      let m = 0;
+      for (let i = i0; i < i1 && i < FFT_N / 2; i++) m = Math.max(m, Math.hypot(this.re[i], this.im[i]));
+      const db = 20 * Math.log10(m / (FFT_N / 4) + 1e-9);
+      const v = Math.max(0, Math.min(1, (db + 60) / 54));
+      const cur = this.bands[b];
+      // fast attack, slower fall: looks like a VU meter
+      this.bands[b] = v > cur ? cur + (v - cur) * 0.7 : cur + (v - cur) * Math.min(1, dt * 6);
+      if (b < 4) bass += this.bands[b] / 4;
+    }
+    this.bass = bass;
+  }
+
+  // One frame of n points (unit coordinates) for `mode`; dt = frame length in s.
+  frame(mode, n, dt, out = new Float32Array(2 * n)) {
+    this.time += dt;
+    this.analyse(dt);
+    const norm = 1 / Math.max(this.env, 0.02);
+    const t = this.time;
+    let vx, vy, closed = true;
+
+    switch (mode) {
+      case "wave": {
+        // rising zero crossing as trigger, so the picture stands still
+        const w = this.recent(2048);
+        let start = 0;
+        for (let i = 1023; i > 1; i--) if (w[i - 1] < 0 && w[i] >= 0) { start = i; break; }
+        const K = 128, span = 1024;
+        const ax = new Float32Array(K), ay = new Float32Array(K);
+        for (let k = 0; k < K; k++) {
+          ax[k] = -1 + 2 * k / (K - 1);
+          // average over the samples behind each vertex: a low-pass, so high
+          // tones do not turn into full-height zigzags the scanners cannot draw
+          const i0 = start + Math.floor(k * span / K), step = span / K;
+          let sum = 0;
+          for (let i = 0; i < step; i++) sum += w[Math.min(2047, i0 + i)];
+          ay[k] = clamp1(0.9 * norm * sum / step);
+        }
+        [vx, vy] = pingPong(ax, ay);
+        break;
+      }
+      case "waveCircle": {
+        const K = 160, w = this.recent(1024);
+        vx = new Float32Array(K); vy = new Float32Array(K);
+        this.rot += dt * 0.3;
+        for (let k = 0; k < K; k++) {
+          // fade towards the seam so the circle closes without a step
+          const edge = Math.min(1, Math.min(k, K - k) / 12);
+          const r = 0.55 + 0.42 * edge * clamp1(norm * w[Math.floor(k * 1024 / K)]);
+          const a = this.rot + 2 * Math.PI * k / K;
+          vx[k] = r * Math.cos(a); vy[k] = r * Math.sin(a);
+        }
+        break;
+      }
+      case "specLine": {
+        const nb = this.bands.length;
+        const ax = new Float32Array(nb), ay = new Float32Array(nb);
+        for (let b = 0; b < nb; b++) { ax[b] = -1 + 2 * b / (nb - 1); ay[b] = -0.9 + 1.8 * this.bands[b]; }
+        [vx, vy] = pingPong(ax, ay);
+        break;
+      }
+      case "specCircle": {
+        // bands around the circle, mirrored so low meets low at the seam
+        const nb = this.bands.length, K = 2 * nb;
+        vx = new Float32Array(K); vy = new Float32Array(K);
+        this.rot += dt * (0.2 + 1.5 * this.bass);
+        for (let k = 0; k < K; k++) {
+          const b = k < nb ? k : K - 1 - k;
+          const r = 0.35 + 0.62 * this.bands[b];
+          const a = this.rot + 2 * Math.PI * (k + 0.5) / K;
+          vx[k] = r * Math.cos(a); vy[k] = r * Math.sin(a);
+        }
+        break;
+      }
+      case "star": {
+        const P = 5, K = 2 * P;
+        vx = new Float32Array(K); vy = new Float32Array(K);
+        this.rot += dt * (0.4 + 4 * this.bass * this.bass);
+        const outer = 0.35 + 0.62 * Math.min(1, this.bass * 1.3);
+        for (let k = 0; k < K; k++) {
+          const r = k & 1 ? outer * 0.42 : outer;
+          const a = this.rot + Math.PI * k / P;
+          vx[k] = r * Math.cos(a); vy[k] = r * Math.sin(a);
+        }
+        break;
+      }
+      case "lissajous": {
+        const ratios = [[1, 2], [2, 3], [3, 4], [3, 5], [5, 4]];
+        const [fa, fb] = ratios[Math.floor(t / 8) % ratios.length];
+        const K = 240, ph = t * (0.4 + 2 * this.bass);
+        const s = 0.25 + 0.72 * Math.min(1, this.level * norm);
+        vx = new Float32Array(K); vy = new Float32Array(K);
+        for (let k = 0; k < K; k++) {
+          const u = 2 * Math.PI * k / K;
+          vx[k] = s * Math.sin(fa * u + ph); vy[k] = s * Math.sin(fb * u);
+        }
+        break;
+      }
+      case "spiral": {
+        // spiral out and back in, turns and width follow the level
+        const K = 200, turns = 3;
+        const a0 = 0.15, a1 = 0.3 + 0.67 * Math.min(1, this.level * norm);
+        this.rot += dt * (0.5 + 3 * this.bass);
+        const ax = new Float32Array(K), ay = new Float32Array(K);
+        for (let k = 0; k < K; k++) {
+          const f = k / (K - 1), r = a0 + (a1 - a0) * f, a = this.rot + 2 * Math.PI * turns * f;
+          ax[k] = r * Math.cos(a); ay[k] = r * Math.sin(a);
+        }
+        [vx, vy] = pingPong(ax, ay);
+        break;
+      }
+      default:
+        vx = Float32Array.of(0); vy = Float32Array.of(0);
+    }
+    return resample(vx, vy, closed, n, out);
+  }
+}
+
+function hsvRgb(h, s, v) {
+  const i = Math.floor(h * 6), f = h * 6 - i;
+  const p = v * (1 - s), q = v * (1 - f * s), u = v * (1 - (1 - f) * s);
+  const [r, g, b] = [[v, u, p], [q, v, p], [p, v, u], [p, q, v], [u, p, v], [v, p, q]][((i % 6) + 6) % 6];
+  return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
+}
+
+return { LASER_MODES, fft, resample, ShapeEngine, hsvRgb };
+})();
+
 // ===== laser.js =====
 const __laser = (() => {
 // Laser out: stereo audio as an XY picture on an ILDAWaveX16 laser DAC.
@@ -2376,7 +2636,10 @@ const __laser = (() => {
 // The DAC also clamps every rate to its own saved scanner limit.
 
 const { store } = __store;
+const { ShapeEngine, hsvRgb } = __laser_shapes;
 const MAX_PPP = 200;
+const FRAME_FPS = 40;        // shape modes: frames per second
+const SEAM_GLIDE = 0.15;     // part of a frame used to glide from the end of the last one
 const DARK_MOVE_PTS = 12;
 
 const ILW = {
@@ -2392,6 +2655,8 @@ const POINT_BYTES = 7;
 
 const LASER_DEFAULTS = {
   enabled: false,
+  mode: "xy",        // display mode, see LASER_MODES in laser-shapes.js
+  rainbow: false,    // colour cycles through the hues instead of `color`
   ip: "192.168.168.53",
   port: ILW.PORT,
   pps: 30000,
@@ -2465,6 +2730,8 @@ class LaserOut {
     this.cfg[key] = value;
     this.storage.set("laser", this.cfg);
     if (this.running && key === "pps") this.sendConfig();
+    // new picture: next frame at once, and the jump to it dark
+    if (key === "mode") { this.frame = null; this.lastU = undefined; this.wasLit = false; this.pos = 0; }
   }
 
   resetStream() {
@@ -2477,9 +2744,15 @@ class LaserOut {
     this.rgb = new Uint8Array(3 * 255);
     this.lastX = 0;
     this.lastY = 0;
+    this.lastU = undefined;  // shape modes: last point in unit coordinates
     this.env = 0;            // peak envelope of the input (auto level)
     this.wasLit = false;
     this.darkMove = 0;       // points still to send dark after the beam comes back
+    this.shapes = new ShapeEngine();
+    this.ptAcc = 0;          // shape modes: fractional points carried between blocks
+    this.frame = null;
+    this.fi = 0;
+    this.hue = 0;
   }
 
   get ip() { return parseIp(this.cfg.ip); }
@@ -2518,6 +2791,8 @@ class LaserOut {
   push(l, r, sampleRate) {
     if (!this.running || l.length === 0) return;
     const c = this.cfg;
+    if (c.mode && c.mode !== "xy") return this.pushShape(l, r, sampleRate);
+    this.hue = (this.hue + l.length / sampleRate * 0.15) % 1;
     const step = sampleRate / c.pps;              // input samples per point
     let peak = 0;
     for (let i = 0; i < l.length; i++) {
@@ -2558,12 +2833,59 @@ class LaserOut {
     this.prevR = r[n - 1];
   }
 
+  // Shape modes: points from the current frame, as many as the audio block
+  // is long at the point rate (the same pacing as XY), a new frame whenever
+  // the current one is drawn.
+  pushShape(l, r, sampleRate) {
+    const c = this.cfg, sh = this.shapes;
+    sh.feed(l, r, sampleRate);
+    this.ptAcc += l.length * c.pps / sampleRate;
+    let k = Math.floor(this.ptAcc);
+    this.ptAcc -= k;
+    const holdPts = Math.round(c.pps * c.holdMs / 1000);
+    this.quietPts = sh.peak < c.blank ? this.quietPts + k : 0;
+    const F = Math.max(32, Math.round(c.pps / FRAME_FPS));
+    const amp = 32767 * c.size;
+    const ox = c.offX * 32767, oy = c.offY * 32767;
+    const sx = c.invX ? -1 : 1, sy = c.invY ? -1 : 1;
+    while (k-- > 0) {
+      if (!this.frame || this.fi >= this.frame.length / 2) {
+        if (!this.frame || this.frame.length !== 2 * F) this.frame = new Float32Array(2 * F);
+        sh.frame(c.mode, F, F / c.pps, this.frame);
+        this.fi = 0;
+        // The new frame may start a bit away from where the last one ended:
+        // glide over the first part instead of jumping.
+        // (After a mode switch or the lead-in: from the last DAC position.)
+        if (this.lastU === undefined) {
+          let u = amp ? (this.lastX - ox) / amp * sx : 0, v = amp ? (this.lastY - oy) / amp * sy : 0;
+          if (c.swap) { const t = u; u = v; v = t; }
+          this.lastU = Math.max(-1, Math.min(1, u)); this.lastV = Math.max(-1, Math.min(1, v));
+        }
+        this.seamU = this.lastU - this.frame[0];
+        this.seamV = this.lastV - this.frame[1];
+      }
+      const g = Math.max(0, 1 - this.fi / (F * SEAM_GLIDE));
+      let a = this.frame[2 * this.fi] + this.seamU * g, b = this.frame[2 * this.fi + 1] + this.seamV * g;
+      a = a < -1 ? -1 : a > 1 ? 1 : a;
+      b = b < -1 ? -1 : b > 1 ? 1 : b;
+      this.lastU = a; this.lastV = b;
+      if (c.swap) { const t = a; a = b; b = t; }
+      this.hue = (sh.time * 0.15 + this.fi / F) % 1;
+      this.fi++;
+      let lit = this.quietPts < holdPts;
+      if (lit && !this.wasLit) this.darkMove = DARK_MOVE_PTS;
+      this.wasLit = lit;
+      if (lit && this.darkMove > 0) { this.darkMove--; lit = false; }
+      this.emit(clamp16(ox + sx * a * amp), clamp16(oy + sy * b * amp), lit);
+    }
+  }
+
   emit(x, y, lit) {
     const i = this.n;
     this.xy[2 * i] = x;
     this.xy[2 * i + 1] = y;
     if (lit) {
-      const [cr, cg, cb] = this.rgbCache();
+      const [cr, cg, cb] = this.cfg.rainbow ? hsvRgb(this.hue, 1, Math.max(0, Math.min(1, this.cfg.bright))) : this.rgbCache();
       this.rgb[3 * i] = cr; this.rgb[3 * i + 1] = cg; this.rgb[3 * i + 2] = cb;
     } else {
       this.rgb[3 * i] = 0; this.rgb[3 * i + 1] = 0; this.rgb[3 * i + 2] = 0;
@@ -2780,6 +3102,7 @@ const { SerialRgb, isUsbSerial } = __serialrgb;
 const { ScreenColor } = __screencolor;
 const { Gateway, packet, wifiPacket, udpPacket, CMD } = __gateway;
 const { LaserOut } = __laser;
+const { LASER_MODES } = __laser_shapes;
 const { fileInfo, uploadFile } = __files;
 const { flashAvailable, flashFirmware, latestFirmware, reportedVersion } = __flash;
 const { APP_BUILD, BUILTIN_CALCS } = __generated;
@@ -3702,7 +4025,10 @@ function initLaserUi() {
   $("laser-leadMs").value = c.leadMs;
   $("laser-color").value = c.color;
   for (const k of nums) $("laser-" + k).value = c[k];
-  for (const k of ["swap", "invX", "invY", "auto"]) $("laser-" + k).checked = c[k];
+  for (const k of ["swap", "invX", "invY", "auto", "rainbow"]) $("laser-" + k).checked = c[k];
+  for (const [v, label] of LASER_MODES) $("laser-mode").append(new Option(label, v));
+  $("laser-mode").value = c.mode;
+  $("laser-mode").addEventListener("change", (e) => laser.set("mode", e.target.value));
 
   $("laser-enabled").addEventListener("change", (e) => {
     laser.set("enabled", e.target.checked);
@@ -3733,7 +4059,7 @@ function initLaserUi() {
   });
   $("laser-color").addEventListener("input", (e) => laser.set("color", e.target.value));
   for (const k of nums) $("laser-" + k).addEventListener("input", (e) => laser.set(k, +e.target.value));
-  for (const k of ["swap", "invX", "invY", "auto"]) $("laser-" + k).addEventListener("change", (e) => laser.set(k, e.target.checked));
+  for (const k of ["swap", "invX", "invY", "auto", "rainbow"]) $("laser-" + k).addEventListener("change", (e) => laser.set(k, e.target.checked));
 
   setInterval(() => {
     if (!laser.running) return;

@@ -157,6 +157,7 @@
     <div class="row">
       <h2>Laser (ILDAWaveX16, Audio als XY)</h2>
       <label class="field"><input type="checkbox" id="laser-enabled"> senden</label>
+      <label class="field">Modus <select id="laser-mode"></select></label>
       <label class="field">DAC-IP <input id="laser-ip" type="text" style="width:9em" spellcheck="false"></label>
       <label class="field">Punkte/s <input id="laser-pps" type="number" min="1000" max="100000" step="1000" style="width:6em"></label>
       <span class="status" id="laser-status"></span>
@@ -173,6 +174,7 @@
       <label class="field"><input type="checkbox" id="laser-invX"> X spiegeln</label>
       <label class="field"><input type="checkbox" id="laser-invY"> Y spiegeln</label>
       <label class="field">Farbe <input id="laser-color" type="color"></label>
+      <label class="field"><input type="checkbox" id="laser-rainbow"> Regenbogen</label>
       <label class="field">Helligkeit <input id="laser-bright" type="range" min="0" max="1" step="0.01"></label>
       <label class="field">Dunkel unter <input id="laser-blank" type="range" min="0" max="0.2" step="0.005"></label>
       <label class="field">nach ms <input id="laser-holdMs" type="number" min="10" max="2000" step="10" style="width:5em"></label>

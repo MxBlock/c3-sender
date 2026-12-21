@@ -17,7 +17,11 @@
 
 import { store } from "./store.js";
 
+import { ShapeEngine, hsvRgb } from "./laser-shapes.js";
+
 export const MAX_PPP = 200;
+const FRAME_FPS = 40;        // shape modes: frames per second
+const SEAM_GLIDE = 0.15;     // part of a frame used to glide from the end of the last one
 const DARK_MOVE_PTS = 12;
 
 export const ILW = {
@@ -33,6 +37,8 @@ const POINT_BYTES = 7;
 
 export const LASER_DEFAULTS = {
   enabled: false,
+  mode: "xy",        // display mode, see LASER_MODES in laser-shapes.js
+  rainbow: false,    // colour cycles through the hues instead of `color`
   ip: "192.168.168.53",
   port: ILW.PORT,
   pps: 30000,
@@ -106,6 +112,8 @@ export class LaserOut {
     this.cfg[key] = value;
     this.storage.set("laser", this.cfg);
     if (this.running && key === "pps") this.sendConfig();
+    // new picture: next frame at once, and the jump to it dark
+    if (key === "mode") { this.frame = null; this.lastU = undefined; this.wasLit = false; this.pos = 0; }
   }
 
   resetStream() {
@@ -118,9 +126,15 @@ export class LaserOut {
     this.rgb = new Uint8Array(3 * 255);
     this.lastX = 0;
     this.lastY = 0;
+    this.lastU = undefined;  // shape modes: last point in unit coordinates
     this.env = 0;            // peak envelope of the input (auto level)
     this.wasLit = false;
     this.darkMove = 0;       // points still to send dark after the beam comes back
+    this.shapes = new ShapeEngine();
+    this.ptAcc = 0;          // shape modes: fractional points carried between blocks
+    this.frame = null;
+    this.fi = 0;
+    this.hue = 0;
   }
 
   get ip() { return parseIp(this.cfg.ip); }
@@ -159,6 +173,8 @@ export class LaserOut {
   push(l, r, sampleRate) {
     if (!this.running || l.length === 0) return;
     const c = this.cfg;
+    if (c.mode && c.mode !== "xy") return this.pushShape(l, r, sampleRate);
+    this.hue = (this.hue + l.length / sampleRate * 0.15) % 1;
     const step = sampleRate / c.pps;              // input samples per point
     let peak = 0;
     for (let i = 0; i < l.length; i++) {
@@ -199,12 +215,59 @@ export class LaserOut {
     this.prevR = r[n - 1];
   }
 
+  // Shape modes: points from the current frame, as many as the audio block
+  // is long at the point rate (the same pacing as XY), a new frame whenever
+  // the current one is drawn.
+  pushShape(l, r, sampleRate) {
+    const c = this.cfg, sh = this.shapes;
+    sh.feed(l, r, sampleRate);
+    this.ptAcc += l.length * c.pps / sampleRate;
+    let k = Math.floor(this.ptAcc);
+    this.ptAcc -= k;
+    const holdPts = Math.round(c.pps * c.holdMs / 1000);
+    this.quietPts = sh.peak < c.blank ? this.quietPts + k : 0;
+    const F = Math.max(32, Math.round(c.pps / FRAME_FPS));
+    const amp = 32767 * c.size;
+    const ox = c.offX * 32767, oy = c.offY * 32767;
+    const sx = c.invX ? -1 : 1, sy = c.invY ? -1 : 1;
+    while (k-- > 0) {
+      if (!this.frame || this.fi >= this.frame.length / 2) {
+        if (!this.frame || this.frame.length !== 2 * F) this.frame = new Float32Array(2 * F);
+        sh.frame(c.mode, F, F / c.pps, this.frame);
+        this.fi = 0;
+        // The new frame may start a bit away from where the last one ended:
+        // glide over the first part instead of jumping.
+        // (After a mode switch or the lead-in: from the last DAC position.)
+        if (this.lastU === undefined) {
+          let u = amp ? (this.lastX - ox) / amp * sx : 0, v = amp ? (this.lastY - oy) / amp * sy : 0;
+          if (c.swap) { const t = u; u = v; v = t; }
+          this.lastU = Math.max(-1, Math.min(1, u)); this.lastV = Math.max(-1, Math.min(1, v));
+        }
+        this.seamU = this.lastU - this.frame[0];
+        this.seamV = this.lastV - this.frame[1];
+      }
+      const g = Math.max(0, 1 - this.fi / (F * SEAM_GLIDE));
+      let a = this.frame[2 * this.fi] + this.seamU * g, b = this.frame[2 * this.fi + 1] + this.seamV * g;
+      a = a < -1 ? -1 : a > 1 ? 1 : a;
+      b = b < -1 ? -1 : b > 1 ? 1 : b;
+      this.lastU = a; this.lastV = b;
+      if (c.swap) { const t = a; a = b; b = t; }
+      this.hue = (sh.time * 0.15 + this.fi / F) % 1;
+      this.fi++;
+      let lit = this.quietPts < holdPts;
+      if (lit && !this.wasLit) this.darkMove = DARK_MOVE_PTS;
+      this.wasLit = lit;
+      if (lit && this.darkMove > 0) { this.darkMove--; lit = false; }
+      this.emit(clamp16(ox + sx * a * amp), clamp16(oy + sy * b * amp), lit);
+    }
+  }
+
   emit(x, y, lit) {
     const i = this.n;
     this.xy[2 * i] = x;
     this.xy[2 * i + 1] = y;
     if (lit) {
-      const [cr, cg, cb] = this.rgbCache();
+      const [cr, cg, cb] = this.cfg.rainbow ? hsvRgb(this.hue, 1, Math.max(0, Math.min(1, this.cfg.bright))) : this.rgbCache();
       this.rgb[3 * i] = cr; this.rgb[3 * i + 1] = cg; this.rgb[3 * i + 2] = cb;
     } else {
       this.rgb[3 * i] = 0; this.rgb[3 * i + 1] = 0; this.rgb[3 * i + 2] = 0;

@@ -19,6 +19,7 @@ import { SerialRgb, isUsbSerial } from "./serialrgb.js";
 import { ScreenColor } from "./screencolor.js";
 import { Gateway, packet, wifiPacket, udpPacket, CMD } from "./gateway.js";
 import { LaserOut } from "./laser.js";
+import { LASER_MODES } from "./laser-shapes.js";
 import { fileInfo, uploadFile } from "./files.js";
 import { flashAvailable, flashFirmware, latestFirmware, reportedVersion } from "./flash.js";
 import { APP_BUILD, BUILTIN_CALCS } from "./generated.js";
@@ -942,7 +943,10 @@ function initLaserUi() {
   $("laser-leadMs").value = c.leadMs;
   $("laser-color").value = c.color;
   for (const k of nums) $("laser-" + k).value = c[k];
-  for (const k of ["swap", "invX", "invY", "auto"]) $("laser-" + k).checked = c[k];
+  for (const k of ["swap", "invX", "invY", "auto", "rainbow"]) $("laser-" + k).checked = c[k];
+  for (const [v, label] of LASER_MODES) $("laser-mode").append(new Option(label, v));
+  $("laser-mode").value = c.mode;
+  $("laser-mode").addEventListener("change", (e) => laser.set("mode", e.target.value));
 
   $("laser-enabled").addEventListener("change", (e) => {
     laser.set("enabled", e.target.checked);
@@ -973,7 +977,7 @@ function initLaserUi() {
   });
   $("laser-color").addEventListener("input", (e) => laser.set("color", e.target.value));
   for (const k of nums) $("laser-" + k).addEventListener("input", (e) => laser.set(k, +e.target.value));
-  for (const k of ["swap", "invX", "invY", "auto"]) $("laser-" + k).addEventListener("change", (e) => laser.set(k, e.target.checked));
+  for (const k of ["swap", "invX", "invY", "auto", "rainbow"]) $("laser-" + k).addEventListener("change", (e) => laser.set(k, e.target.checked));
 
   setInterval(() => {
     if (!laser.running) return;

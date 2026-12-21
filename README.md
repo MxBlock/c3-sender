@@ -152,6 +152,8 @@ Panel **Laser** in der App: DAC-IP, Punkte/s, Größe, Verstärkung, Versatz, Ta
 
 **Warum ILW-UDP und nicht Ether Dream:** Ether Dream läuft über TCP mit Antwort pro Datenpaket. Das ILDAWave braucht dafür rund 30 ms pro Paket, Clients wie Modulaser halten nur 1.799 Punkte vor, also flackert und stockt es. ILW-UDP wird vom Sender getaktet. Gemessen direkt per UDP (Node, ohne Gateway): 6 s bei 30 kpps, 182.100 Punkte gesendet und angekommen, 0 Unterläufe, 0 verworfen.
 
+**Anzeigemodi** (Auswahl „Modus“): Oszilloskop XY (links = X, rechts = Y), Wellenform als Linie oder Kreis, Spektrum als Linie oder Kreis (32 Bänder, 40 Hz–16 kHz), Puls-Stern (Größe und Drehung folgen dem Bass), Lissajous-Figuren (Verhältnis wechselt alle 8 s, Phase läuft mit dem Bass) und Spirale. Außer XY baut jeder Modus etwa 40 Bilder pro Sekunde als geschlossene Bahn. Offene Kurven werden hin und zurück gefahren, und der Übergang zum nächsten Bild gleitet, damit die Scanner nicht springen. „Regenbogen“ lässt die Farbe durch alle Töne laufen.
+
 **Über Dongle und WLAN gemessen** (T-Dongle-S3 als AP, Board per WLAN, 8 s Kreis bei 30 kpps): 200 Punkte pro Paket → 0 Unterläufe. 128 Punkte → 1.216 bis 36.288 Unterläufe, 64 Punkte → Paketverlust. 255 Punkte (1.800 Byte) kommen nicht an: über der MTU, das Board setzt IP-Fragmente nicht zusammen. Deshalb Standard und Obergrenze 200.
 
 **Grenzen:** Die Punktrate muss unter dem Scanner-Limit des DAC liegen (Web-Oberfläche, Standard 30 kpps). Darüber spielt der DAC langsamer als gesendet und verwirft Punkte. Die Uhren von Soundkarte und DAC laufen nicht exakt gleich. Auf Dauer wandert der Puffer ein wenig, eine Nachregelung fehlt noch. Das Gateway muss den DAC per WLAN erreichen. Der Weg über WLAN ist noch nicht gemessen.
