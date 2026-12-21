@@ -158,9 +158,7 @@
       <h2>Laser (ILDAWaveX16, Audio als XY)</h2>
       <label class="field"><input type="checkbox" id="laser-enabled"> senden</label>
       <label class="field">Modus <select id="laser-mode"></select></label>
-      <label class="field" title="USB: Laser-Board direkt am USB-C dieses PCs, ohne WLAN (Board-Firmware 0.2.0-edfix8+). WLAN: ILW-UDP über den Dongle.">Verbindung <select id="laser-link"><option value="wifi">WLAN über Dongle</option><option value="usb">USB direkt am Board</option></select></label>
-      <button id="laser-usb-btn" type="button" class="btn">Board verbinden</button>
-      <label class="field" id="laser-ip-field">DAC-IP <input id="laser-ip" type="text" style="width:9em" spellcheck="false"></label>
+      <button id="laser-usb-btn" type="button" class="btn" title="Das ILDAWave hängt mit seinem USB-C an diesem PC (Board-Firmware 0.2.0-edfix8 oder neuer). Beim ersten Mal den Port wählen, danach verbindet die Seite es selbst.">Board verbinden</button>
       <label class="field">Punkte/s <input id="laser-pps" type="number" min="1000" max="100000" step="1000" style="width:6em"></label>
       <span class="status" id="laser-status"></span>
     </div>

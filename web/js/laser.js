@@ -2,10 +2,12 @@
 //
 //   AudioFeed.onStereo(l, r, sampleRate) --> LaserOut.push()
 //     --> resampled to the point rate, left = X, right = Y
-//     --> ILW-UDP POINTS packets --> gateway (C3 / T-Dongle) --> UDP --> DAC
+//     --> ILW POINTS packets --> boardusb.js --> the board's own USB-C
 //
-// ILW-UDP v1 (ILDAWaveX16 firmware, port 45457): the sender sets the pace,
-// the DAC buffers a few tens of milliseconds and plays at its own clock.
+// ILW v1 (ILDAWaveX16 firmware; the same packets it takes on UDP port 45457):
+// the sender sets the pace, the DAC buffers a few tens of milliseconds and
+// plays at its own clock. (The Wi-Fi way through the gateway is gone, see
+// docs/laser-wlan.md.)
 //   CONFIG   0x49 0x01 version fmt flags pps/100(u16 LE)
 //   POINTS   0x49 0x02 count point[count]           (count <= 255)
 //   CONTROL  0x49 0x03 command                      (0 = stop)
@@ -19,7 +21,7 @@ import { store } from "./store.js";
 
 import { ShapeEngine, hsvRgb } from "./laser-shapes.js";
 
-export const MAX_PPP = 200;
+export const MAX_PPP = 200;   // points per packet (small packets: low latency)
 const FRAME_FPS = 40;        // shape modes: frames per second
 const SEAM_GLIDE = 0.05;     // part of a frame used to glide from the end of the last one
 const DARK_MOVE_PTS = 12;
@@ -31,7 +33,6 @@ export const ILW = {
   FMT_XYRGB8: 5,
   CFG_OUTPUT_ENABLE: 0x01, CFG_CLEAR_BUFFER: 0x02,
   CMD_STOP: 0,
-  PORT: 45457,
 };
 const POINT_BYTES = 7;
 
@@ -48,12 +49,8 @@ export const LASER_DEFAULTS = {
   lvlR: 1, lvlG: 1, lvlB: 1,        // 0..1: white balance
   gamma: 1,
   colorMode: "fixed", // fixed (`color`) | rainbow | leds (the colour the LED devices get right now)
-  link: "wifi",      // wifi: ILW-UDP through the gateway | usb: straight to the board's USB-C
-  ip: "192.168.168.53",
-  port: ILW.PORT,
   pps: 30000,
-  ppp: 200,          // points per packet: one UDP datagram, must stay under the
-                     // 1500-byte WLAN MTU (7 B/point -> <= 209), the DAC drops fragments
+  ppp: MAX_PPP,      // points per packet (1..255)
   size: 0.5,         // 0..1 of the full DAC range
   gain: 1,           // input gain before size
   intensity: 0.5,    // shape modes: how strongly the music moves the picture
@@ -64,7 +61,7 @@ export const LASER_DEFAULTS = {
   bright: 1,         // 0..1
   blank: 0.02,       // input level (0..1) below which the beam goes dark
   holdMs: 150,       // ... after this long
-  leadMs: 40,        // blanked points sent ahead at start: margin against WLAN/browser
+  leadMs: 40,        // blanked points sent ahead at start: margin against browser
                      // hiccups, and at the same time the constant delay of the picture
 };
 
@@ -93,13 +90,6 @@ export function pointsPacket(xy, rgb, n) {
   return out;
 }
 
-export function parseIp(text) {
-  const m = /^\s*(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\s*$/.exec(text || "");
-  if (!m) return null;
-  const ip = m.slice(1).map(Number);
-  return ip.every((v) => v <= 255) ? ip : null;
-}
-
 function hexRgb(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
   const v = m ? parseInt(m[1], 16) : 0x00ff00;
@@ -109,18 +99,18 @@ function hexRgb(hex) {
 const clamp16 = (v) => (v > 32767 ? 32767 : v < -32768 ? -32768 : Math.round(v));
 
 export class LaserOut {
-  // send(ip4, port, payload: Uint8Array) -> bool   (false: not sent)
+  // send(payload: Uint8Array) -> bool: one ILW packet to the board (false: not sent)
   // ledColor: () => ({ r, g, b }) 0..1, the colour going to the LEDs right now
   // hasLight: () => whether a light calculation is running (else the shapes
   // follow the bass instead of the light output)
   constructor({ send, storage = store, ledColor = null, hasLight = null }) {
     this.ledColor = ledColor;
     this.hasLight = hasLight;
-    this.sendUdp = send;
+    this.send = send;
     this.storage = storage;
     this.cfg = { ...LASER_DEFAULTS, ...storage.get("laser", {}) };
     if (this.cfg.rainbow) this.cfg.colorMode = "rainbow";   // older setting
-    delete this.cfg.rainbow;
+    for (const k of ["rainbow", "ip", "port", "link"]) delete this.cfg[k];   // older settings
     this.running = false;
     this.resetStream();
     this.stats = { points: 0, packets: 0, failed: 0, blanked: 0 };
@@ -155,17 +145,11 @@ export class LaserOut {
     this.hue = 0;
   }
 
-  // Over USB the address is not used (the link goes to the board itself).
-  get ip() { return this.cfg.link === "usb" ? [0, 0, 0, 0] : parseIp(this.cfg.ip); }
-
   sendConfig() {
-    const ip = this.ip;
-    if (!ip) return false;
-    return this.sendUdp(ip, this.cfg.port, configPacket(this.cfg.pps));
+    return this.send(configPacket(this.cfg.pps));
   }
 
   start() {
-    if (!this.ip) throw new Error("Laser: ungültige IP-Adresse");
     this.resetStream();
     this.running = true;
     this.stats = { points: 0, packets: 0, failed: 0, blanked: 0 };
@@ -182,8 +166,7 @@ export class LaserOut {
     if (!this.running) return;
     this.flush();
     this.running = false;
-    const ip = this.ip;
-    if (ip) this.sendUdp(ip, this.cfg.port, controlPacket(ILW.CMD_STOP));
+    this.send(controlPacket(ILW.CMD_STOP));
   }
 
   offsetX() { return clamp16(this.cfg.offX * 32767); }
@@ -341,22 +324,19 @@ export class LaserOut {
   }
 
   flush() {
-    // USB: the same CONFIG again every second, without CLEAR. The board takes
-    // it as a keep-alive; after a board restart or a long gap it switches the
-    // output back on by itself. (Over UDP not: firmware without the keep-alive
-    // would clear its buffer.)
-    if (this.cfg.link === "usb" && this.running) {
+    // The same CONFIG again every second, without CLEAR. The board
+    // (0.2.0-edfix8+) takes it as a keep-alive; after a board restart or a
+    // gap over 0.5 s it switches the output back on by itself.
+    if (this.running) {
       const now = performance.now();
       if (!(now - this.cfgSentAt < 1000)) {
         this.cfgSentAt = now;
-        const ip = this.ip;
-        if (ip) this.sendUdp(ip, this.cfg.port, configPacket(this.cfg.pps, ILW.CFG_OUTPUT_ENABLE));
+        this.send(configPacket(this.cfg.pps, ILW.CFG_OUTPUT_ENABLE));
       }
     }
     if (this.n === 0) return;
-    const ip = this.ip;
     const pkt = pointsPacket(this.xy, this.rgb, this.n);
-    if (ip && this.sendUdp(ip, this.cfg.port, pkt)) { this.stats.packets++; this.stats.points += this.n; }
+    if (this.send(pkt)) { this.stats.packets++; this.stats.points += this.n; }
     else this.stats.failed += this.n;
     this.n = 0;
   }

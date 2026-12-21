@@ -7,15 +7,12 @@
 //   0x03 WIFI  mode(0 = AP, 1 = STA) channel ssid\0 pass\0 -> stored, C3 restarts
 //   0x04 HELLO                                   -> C3 answers with {"t":"hello"}
 //   0x05..0x09 files in the C3's flash (see files.js)
-//   0x0B UDP   ip[4] port(u16 LE) payload[n]     -> C3 sends one UDP datagram (laser: ILW-UDP)
 // C3 -> browser: one JSON object per line ({"t": "hello" | "node" | "stats" | "gw" | "log", ...}).
 //
-// Light frames never queue up: while one write is in flight, only the newest
-// frame is kept and sent next. Old light is worthless. A point stream (laser)
-// is different: every packet matters, so sendStream() keeps them in order and
-// only drops the oldest once the backlog passes maxStreamBytes (latency cap).
+// Writes never queue up: while one write is in flight, only the newest
+// frame is kept and sent next. Old light is worthless.
 
-export const CMD = { DMX: 1, POLL: 2, WIFI: 3, HELLO: 4, FREAD: 5, FWBEGIN: 6, FWDATA: 7, FWEND: 8, FINFO: 9, LED: 10, UDP: 11 };
+export const CMD = { DMX: 1, POLL: 2, WIFI: 3, HELLO: 4, FREAD: 5, FWBEGIN: 6, FWDATA: 7, FWEND: 8, FINFO: 9, LED: 10 };
 const ESPRESSIF_VID = 0x303a; // native USB of C3/S2/S3 (USB-Serial-JTAG / TinyUSB)
 
 export function cobsEncode(src) {
@@ -54,15 +51,6 @@ export function dmxPacket(ip, universe, data) {
   return packet(CMD.DMX, body);
 }
 
-export function udpPacket(ip, port, payload) {
-  const body = new Uint8Array(6 + payload.length);
-  body.set(ip, 0);
-  body[4] = port & 0xff;
-  body[5] = (port >> 8) & 0xff;
-  body.set(payload, 6);
-  return packet(CMD.UDP, body);
-}
-
 export function wifiPacket({ mode, channel, ssid, pass }) {
   const enc = new TextEncoder();
   const s = enc.encode(ssid), p = enc.encode(pass);
@@ -86,10 +74,7 @@ export class Gateway {
     this.pendingCtl = null;   // control packets waiting (all of them, in order)
     this.hold = false;
     this.listeners = new Set(); // extra message handlers (file transfers) // true while the firmware is being flashed: no (auto-)connect
-    this.stream = [];         // point-stream packets waiting, oldest first
-    this.streamBytes = 0;
-    this.maxStreamBytes = 32768;
-    this.stats = { frames: 0, dropped: 0, bytes: 0, streamDropped: 0 };
+    this.stats = { frames: 0, dropped: 0, bytes: 0 };
   }
 
   static get supported() { return typeof navigator !== "undefined" && "serial" in navigator; }
@@ -98,7 +83,8 @@ export class Gateway {
   // A port this page was already allowed to use (no picker), else null.
   async knownPort() {
     const ports = await navigator.serial.getPorts();
-    return ports.find((p) => p.getInfo().usbVendorId === ESPRESSIF_VID && !this.skipPort?.(p)) || null; // never the old-system ESP's CH340/CP210x (nor the ILDAWave, see skipPort)
+    // never the old-system ESP's CH340/CP210x, nor the ILDAWave (same USB IDs as the gateway, see skipPort)
+    return ports.find((p) => p.getInfo().usbVendorId === ESPRESSIF_VID && !this.skipPort?.(p)) || null;
   }
 
   async connect({ pick = true, port = null } = {}) {
@@ -115,8 +101,6 @@ export class Gateway {
     this.busy = false;
     this.pending = null;
     this.pendingCtl = null;
-    this.stream = [];
-    this.streamBytes = 0;
     port.addEventListener("disconnect", () => this.close("USB getrennt"));
     this.readLoop(port);
     this.onState(true, null);
@@ -167,39 +151,19 @@ export class Gateway {
       else { if (this.pending) this.stats.dropped++; this.pending = bytes; }
       return true;
     }
-    this.write(bytes);
-    return true;
-  }
-
-  // One packet of a stream: kept in order behind the control packets.
-  sendStream(bytes) {
-    if (!this.writer) return false;
-    if (!this.busy) { this.write(bytes); return true; }
-    this.stream.push(bytes);
-    this.streamBytes += bytes.length;
-    while (this.streamBytes > this.maxStreamBytes && this.stream.length > 1) {
-      this.streamBytes -= this.stream.shift().length;
-      this.stats.streamDropped++;
-    }
-    return true;
-  }
-
-  write(bytes) {
     this.busy = true;
     this.stats.frames++;
     this.stats.bytes += bytes.length;
     this.writer.write(bytes).then(() => {
       this.busy = false;
-      const parts = [];
-      if (this.pendingCtl) parts.push(this.pendingCtl);
-      for (const p of this.stream) parts.push(p);
-      if (this.pending) parts.push(this.pending);
+      const ctl = this.pendingCtl, frame = this.pending;
       this.pendingCtl = null;
       this.pending = null;
-      this.stream = [];
-      this.streamBytes = 0;
-      if (parts.length) this.write(parts.length === 1 ? parts[0] : concat(...parts));
+      if (ctl && frame) this.send(concat(ctl, frame), true);
+      else if (ctl) this.send(ctl, true);
+      else if (frame) this.send(frame);
     }, (err) => { this.busy = false; this.close(err.message); });
+    return true;
   }
 
   async close(reason = null) {
@@ -215,11 +179,9 @@ export class Gateway {
   }
 }
 
-function concat(...parts) {
-  let n = 0;
-  for (const p of parts) n += p.length;
-  const out = new Uint8Array(n);
-  let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.length; }
+function concat(a, b) {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
   return out;
 }

@@ -70,12 +70,6 @@ function pingPong(vx, vy) {
   return [x, y];
 }
 
-const clamp1 = (v) => (v < -1 ? -1 : v > 1 ? 1 : v);
-// Logarithmic compression of -1..1: quiet parts stay visible, loud parts
-// cannot blow the picture up.
-const LOG_K = 6, LOG_D = Math.log1p(LOG_K);
-const comp = (v) => (v < 0 ? -1 : 1) * Math.log1p(LOG_K * Math.min(1, Math.abs(v))) / LOG_D;
-
 export class ShapeEngine {
   constructor() {
     this.hist = new Float32Array(HIST);   // mono history (ring)

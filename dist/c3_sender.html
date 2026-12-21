@@ -290,9 +290,7 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
       <h2>Laser (ILDAWaveX16, Audio als XY)</h2>
       <label class="field"><input type="checkbox" id="laser-enabled"> senden</label>
       <label class="field">Modus <select id="laser-mode"></select></label>
-      <label class="field" title="USB: Laser-Board direkt am USB-C dieses PCs, ohne WLAN (Board-Firmware 0.2.0-edfix8+). WLAN: ILW-UDP über den Dongle.">Verbindung <select id="laser-link"><option value="wifi">WLAN über Dongle</option><option value="usb">USB direkt am Board</option></select></label>
-      <button id="laser-usb-btn" type="button" class="btn">Board verbinden</button>
-      <label class="field" id="laser-ip-field">DAC-IP <input id="laser-ip" type="text" style="width:9em" spellcheck="false"></label>
+      <button id="laser-usb-btn" type="button" class="btn" title="Das ILDAWave hängt mit seinem USB-C an diesem PC (Board-Firmware 0.2.0-edfix8 oder neuer). Beim ersten Mal den Port wählen, danach verbindet die Seite es selbst.">Board verbinden</button>
       <label class="field">Punkte/s <input id="laser-pps" type="number" min="1000" max="100000" step="1000" style="width:6em"></label>
       <span class="status" id="laser-status"></span>
     </div>
@@ -357,7 +355,7 @@ const BUILTIN_CALCS = {
  "rave": "// Flash on every onset, then fade out. The fade speed follows the averaged\n// loudness of the passage: loud passages fade faster, quiet ones slower.\n// Quiet passages are also pushed down by a gamma curve, so weak onsets vanish\n// instead of flickering. The fade runs after the gamma curve, so \"Decay\" is\n// the half-life you actually see.\n//\n// Rave version (hardtechno, hardstyle, hardcore): while a kick/bass is\n// running, the flash follows the kick instead of all onsets, so off-beat\n// hi-hats, claps and leads do not flash in between. In breakdowns without\n// bass it falls back to all onsets (melody, vocals, risers).\n// In this music \"bass is there\" and \"the mix is dense\" go together, so the\n// bass presence alone decides; no separate density measure needed.\n//\n// v2: the kick only GATES the onsets, it no longer replaces them. The flash\n// height still comes from the onset (which peaks at every kick anyway); the\n// kick only decides whether an onset may pass. v1 used the kick height itself,\n// which a first kick after silence (bass rising from 0) normalised to 1, so\n// every later kick showed as ~0.5 and was crushed further by gamma.\n\nconst BASS_LO = 30, BASS_HI = 150; // Hz, kick + bassline\nconst BASS_ATTACK_MS = 150;        // bass hit = bass rising above its last ~150 ms\nconst BASS_LEVEL_MS = 1000;        // smoothing for \"is there bass at all\"\nconst PROFILE_MS = 60000;          // half-life of the bass \"loud-part level\" (peak hold)\nconst GATE_HOLD_MS = 40;           // gate stays open this long after a kick (onset/kick timing jitter)\n\nexport const params = {\n  decay: {\n    label: \"Decay\", value: 200, min: 0, max: 1000, step: 10, unit: \"ms\",\n    hint: \"Visible half-life of the fade at medium averaged loudness. Loud passages fade up to 2x faster, quiet ones hold up to 2x longer.\",\n  },\n  energyAvg: {\n    label: \"Energy averaging\", value: 4000, min: 0, max: 8000, step: 250, unit: \"ms\",\n    hint: \"How slowly the loudness average (which drives fade speed and gamma) follows the music. Larger = steadier, a single loud hit barely moves it.\",\n  },\n  gamma: {\n    label: \"Gamma (quiet passages)\", value: 3.4, min: 1, max: 5, step: 0.1,\n    hint: \"flash ^ gamma. Slides from 1 (loud: linear, full spread) up to this value (quiet: weak onsets crushed).\",\n  },\n  bassFocus: {\n    label: \"Kick focus\", value: 0.8, min: 0, max: 1, step: 0.05,\n    hint: \"How hard onsets between kicks are suppressed while bass is running. 0 = all onsets (original), 1 = only onsets on a kick.\",\n  },\n  gateThr: {\n    label: \"Kick threshold\", value: 0.3, min: 0.05, max: 0.9, step: 0.05,\n    hint: \"Kick value (see plot) above which the gate opens fully. Lower = more onsets pass.\",\n  },\n  hue: { label: \"Hue\", value: 280, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib }) {\n  const clamp01 = x => Math.min(1, Math.max(0, x));\n\n  const onset = lib.onset();         // 0..1, spikes when the spectrum suddenly grows\n  const loudness = lib.normalizer(); // rms relative to its own recent peak, 0..1\n  const average = lib.smoother();\n  const bassAvg = lib.smoother();\n  const bassHitNorm = lib.normalizer();\n  let light = 0;                     // already gamma-corrected (output space)\n  const gateHold = lib.follower(GATE_HOLD_MS);\n  let bassLvl = 0, bassPeak = 0;     // own smoothing from 0: a first transient cannot set the peak\n\n  return (frame, p) => {\n    const hit = onset(frame.mag);\n    const energy = loudness(frame.rms);\n\n    // Slow loudness average drives both gamma and fade speed.\n    const level = average(energy, Math.max(p.energyAvg, 1));\n    const gamma = lib.lerp(p.gamma, 1, level);\n\n    // Half-life factor 2x .. 1x .. 0.5x for level 0 .. 0.5 .. 1.\n    // Clamp to 1 ms so Decay = 0 means \"instant off\" instead of 0/0.\n    const halfLife = Math.max(p.decay * Math.pow(2, 1 - 2 * level), 1);\n\n    // -- kick: bass rising above its recent level -----------------------------\n    const bass = frame.band(BASS_LO, BASS_HI);\n    const kick = bassHitNorm(Math.max(0, bass - bassAvg(bass, BASS_ATTACK_MS)));\n\n    // -- is bass running? level relative to its loud-part level ---------------\n    bassLvl = bass + (bassLvl - bass) * lib.decay(BASS_LEVEL_MS);\n    bassPeak = Math.max(bassLvl, bassPeak * lib.decay(PROFILE_MS));\n    const bassThere = bassPeak > 0 ? clamp01((bassLvl / bassPeak - 0.15) / 0.35) : 0; // 0 below -16 dB, 1 from -6 dB\n\n    // -- gate: onsets pass on a kick, are damped between kicks ---------------\n    const gate = gateHold(clamp01(kick / Math.max(p.gateThr, 1e-3)));\n    const kickWeight = p.bassFocus * bassThere;\n    const trigger = hit * lib.lerp(1, gate, kickWeight);\n\n    light = Math.max(Math.pow(trigger, gamma), light * lib.decay(halfLife));\n\n    return {\n      light,\n      hue: p.hue,\n      plots: { onset: hit, kick, gate, \"bass there\": bassThere, \"energy avg\": level, trigger },\n    };\n  };\n}\n",
  "spectrum-color": "// Color from the spectrum: bass drives red, mids drive green, treble drives\n// blue. Shows how to return a direct { rgb } instead of brightness + hue.\n\nexport const params = {\n  lowMid:   { label: \"Bass / mid split\", value: 250, min: 60, max: 1000, step: 10, unit: \"Hz\" },\n  midHigh:  { label: \"Mid / treble split\", value: 2500, min: 500, max: 8000, step: 50, unit: \"Hz\" },\n  release:  { label: \"Release\", value: 120, min: 0, max: 1000, step: 10, unit: \"ms\" },\n  contrast: { label: \"Contrast\", value: 2, min: 0.5, max: 4, step: 0.1, hint: \"Exponent on each channel: higher = only the peaks light up.\" },\n};\n\nexport function create({ lib }) {\n  const channels = [0, 1, 2].map(() => ({ gain: lib.normalizer(8000), envelope: lib.follower() }));\n\n  return (frame, p) => {\n    const edges = [30, p.lowMid, p.midHigh, 12000];\n    const rgb = channels.map((c, i) => {\n      const level = c.gain(frame.band(edges[i], edges[i + 1]));\n      return Math.pow(c.envelope(level, p.release), p.contrast);\n    });\n    return { rgb, plots: { bass: rgb[0], mid: rgb[1], treble: rgb[2] } };\n  };\n}\n"
 };
-const APP_BUILD = {"date":"2026-12-21","hash":"96dd585"};
+const APP_BUILD = {"date":"2026-12-21","hash":"6664d35"};
 
 return { WORKLET_SRC, BUILTIN_CALCS, APP_BUILD };
 })();
@@ -1608,15 +1606,12 @@ const __gateway = (() => {
 //   0x03 WIFI  mode(0 = AP, 1 = STA) channel ssid\0 pass\0 -> stored, C3 restarts
 //   0x04 HELLO                                   -> C3 answers with {"t":"hello"}
 //   0x05..0x09 files in the C3's flash (see files.js)
-//   0x0B UDP   ip[4] port(u16 LE) payload[n]     -> C3 sends one UDP datagram (laser: ILW-UDP)
 // C3 -> browser: one JSON object per line ({"t": "hello" | "node" | "stats" | "gw" | "log", ...}).
 //
-// Light frames never queue up: while one write is in flight, only the newest
-// frame is kept and sent next. Old light is worthless. A point stream (laser)
-// is different: every packet matters, so sendStream() keeps them in order and
-// only drops the oldest once the backlog passes maxStreamBytes (latency cap).
+// Writes never queue up: while one write is in flight, only the newest
+// frame is kept and sent next. Old light is worthless.
 
-const CMD = { DMX: 1, POLL: 2, WIFI: 3, HELLO: 4, FREAD: 5, FWBEGIN: 6, FWDATA: 7, FWEND: 8, FINFO: 9, LED: 10, UDP: 11 };
+const CMD = { DMX: 1, POLL: 2, WIFI: 3, HELLO: 4, FREAD: 5, FWBEGIN: 6, FWDATA: 7, FWEND: 8, FINFO: 9, LED: 10 };
 const ESPRESSIF_VID = 0x303a; // native USB of C3/S2/S3 (USB-Serial-JTAG / TinyUSB)
 
 function cobsEncode(src) {
@@ -1655,15 +1650,6 @@ function dmxPacket(ip, universe, data) {
   return packet(CMD.DMX, body);
 }
 
-function udpPacket(ip, port, payload) {
-  const body = new Uint8Array(6 + payload.length);
-  body.set(ip, 0);
-  body[4] = port & 0xff;
-  body[5] = (port >> 8) & 0xff;
-  body.set(payload, 6);
-  return packet(CMD.UDP, body);
-}
-
 function wifiPacket({ mode, channel, ssid, pass }) {
   const enc = new TextEncoder();
   const s = enc.encode(ssid), p = enc.encode(pass);
@@ -1687,10 +1673,7 @@ class Gateway {
     this.pendingCtl = null;   // control packets waiting (all of them, in order)
     this.hold = false;
     this.listeners = new Set(); // extra message handlers (file transfers) // true while the firmware is being flashed: no (auto-)connect
-    this.stream = [];         // point-stream packets waiting, oldest first
-    this.streamBytes = 0;
-    this.maxStreamBytes = 32768;
-    this.stats = { frames: 0, dropped: 0, bytes: 0, streamDropped: 0 };
+    this.stats = { frames: 0, dropped: 0, bytes: 0 };
   }
 
   static get supported() { return typeof navigator !== "undefined" && "serial" in navigator; }
@@ -1699,7 +1682,8 @@ class Gateway {
   // A port this page was already allowed to use (no picker), else null.
   async knownPort() {
     const ports = await navigator.serial.getPorts();
-    return ports.find((p) => p.getInfo().usbVendorId === ESPRESSIF_VID && !this.skipPort?.(p)) || null; // never the old-system ESP's CH340/CP210x (nor the ILDAWave, see skipPort)
+    // never the old-system ESP's CH340/CP210x, nor the ILDAWave (same USB IDs as the gateway, see skipPort)
+    return ports.find((p) => p.getInfo().usbVendorId === ESPRESSIF_VID && !this.skipPort?.(p)) || null;
   }
 
   async connect({ pick = true, port = null } = {}) {
@@ -1716,8 +1700,6 @@ class Gateway {
     this.busy = false;
     this.pending = null;
     this.pendingCtl = null;
-    this.stream = [];
-    this.streamBytes = 0;
     port.addEventListener("disconnect", () => this.close("USB getrennt"));
     this.readLoop(port);
     this.onState(true, null);
@@ -1768,39 +1750,19 @@ class Gateway {
       else { if (this.pending) this.stats.dropped++; this.pending = bytes; }
       return true;
     }
-    this.write(bytes);
-    return true;
-  }
-
-  // One packet of a stream: kept in order behind the control packets.
-  sendStream(bytes) {
-    if (!this.writer) return false;
-    if (!this.busy) { this.write(bytes); return true; }
-    this.stream.push(bytes);
-    this.streamBytes += bytes.length;
-    while (this.streamBytes > this.maxStreamBytes && this.stream.length > 1) {
-      this.streamBytes -= this.stream.shift().length;
-      this.stats.streamDropped++;
-    }
-    return true;
-  }
-
-  write(bytes) {
     this.busy = true;
     this.stats.frames++;
     this.stats.bytes += bytes.length;
     this.writer.write(bytes).then(() => {
       this.busy = false;
-      const parts = [];
-      if (this.pendingCtl) parts.push(this.pendingCtl);
-      for (const p of this.stream) parts.push(p);
-      if (this.pending) parts.push(this.pending);
+      const ctl = this.pendingCtl, frame = this.pending;
       this.pendingCtl = null;
       this.pending = null;
-      this.stream = [];
-      this.streamBytes = 0;
-      if (parts.length) this.write(parts.length === 1 ? parts[0] : concat(...parts));
+      if (ctl && frame) this.send(concat(ctl, frame), true);
+      else if (ctl) this.send(ctl, true);
+      else if (frame) this.send(frame);
     }, (err) => { this.busy = false; this.close(err.message); });
+    return true;
   }
 
   async close(reason = null) {
@@ -1816,16 +1778,14 @@ class Gateway {
   }
 }
 
-function concat(...parts) {
-  let n = 0;
-  for (const p of parts) n += p.length;
-  const out = new Uint8Array(n);
-  let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.length; }
+function concat(a, b) {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
   return out;
 }
 
-return { CMD, cobsEncode, packet, dmxPacket, udpPacket, wifiPacket, Gateway };
+return { CMD, cobsEncode, packet, dmxPacket, wifiPacket, Gateway };
 })();
 
 // ===== store.js =====
@@ -2448,12 +2408,6 @@ function pingPong(vx, vy) {
   return [x, y];
 }
 
-const clamp1 = (v) => (v < -1 ? -1 : v > 1 ? 1 : v);
-// Logarithmic compression of -1..1: quiet parts stay visible, loud parts
-// cannot blow the picture up.
-const LOG_K = 6, LOG_D = Math.log1p(LOG_K);
-const comp = (v) => (v < 0 ? -1 : 1) * Math.log1p(LOG_K * Math.min(1, Math.abs(v))) / LOG_D;
-
 class ShapeEngine {
   constructor() {
     this.hist = new Float32Array(HIST);   // mono history (ring)
@@ -2625,10 +2579,12 @@ const __laser = (() => {
 //
 //   AudioFeed.onStereo(l, r, sampleRate) --> LaserOut.push()
 //     --> resampled to the point rate, left = X, right = Y
-//     --> ILW-UDP POINTS packets --> gateway (C3 / T-Dongle) --> UDP --> DAC
+//     --> ILW POINTS packets --> boardusb.js --> the board's own USB-C
 //
-// ILW-UDP v1 (ILDAWaveX16 firmware, port 45457): the sender sets the pace,
-// the DAC buffers a few tens of milliseconds and plays at its own clock.
+// ILW v1 (ILDAWaveX16 firmware; the same packets it takes on UDP port 45457):
+// the sender sets the pace, the DAC buffers a few tens of milliseconds and
+// plays at its own clock. (The Wi-Fi way through the gateway is gone, see
+// docs/laser-wlan.md.)
 //   CONFIG   0x49 0x01 version fmt flags pps/100(u16 LE)
 //   POINTS   0x49 0x02 count point[count]           (count <= 255)
 //   CONTROL  0x49 0x03 command                      (0 = stop)
@@ -2640,7 +2596,7 @@ const __laser = (() => {
 
 const { store } = __store;
 const { ShapeEngine, hsvRgb } = __laser_shapes;
-const MAX_PPP = 200;
+const MAX_PPP = 200;   // points per packet (small packets: low latency)
 const FRAME_FPS = 40;        // shape modes: frames per second
 const SEAM_GLIDE = 0.05;     // part of a frame used to glide from the end of the last one
 const DARK_MOVE_PTS = 12;
@@ -2652,7 +2608,6 @@ const ILW = {
   FMT_XYRGB8: 5,
   CFG_OUTPUT_ENABLE: 0x01, CFG_CLEAR_BUFFER: 0x02,
   CMD_STOP: 0,
-  PORT: 45457,
 };
 const POINT_BYTES = 7;
 
@@ -2669,12 +2624,8 @@ const LASER_DEFAULTS = {
   lvlR: 1, lvlG: 1, lvlB: 1,        // 0..1: white balance
   gamma: 1,
   colorMode: "fixed", // fixed (`color`) | rainbow | leds (the colour the LED devices get right now)
-  link: "wifi",      // wifi: ILW-UDP through the gateway | usb: straight to the board's USB-C
-  ip: "192.168.168.53",
-  port: ILW.PORT,
   pps: 30000,
-  ppp: 200,          // points per packet: one UDP datagram, must stay under the
-                     // 1500-byte WLAN MTU (7 B/point -> <= 209), the DAC drops fragments
+  ppp: MAX_PPP,      // points per packet (1..255)
   size: 0.5,         // 0..1 of the full DAC range
   gain: 1,           // input gain before size
   intensity: 0.5,    // shape modes: how strongly the music moves the picture
@@ -2685,7 +2636,7 @@ const LASER_DEFAULTS = {
   bright: 1,         // 0..1
   blank: 0.02,       // input level (0..1) below which the beam goes dark
   holdMs: 150,       // ... after this long
-  leadMs: 40,        // blanked points sent ahead at start: margin against WLAN/browser
+  leadMs: 40,        // blanked points sent ahead at start: margin against browser
                      // hiccups, and at the same time the constant delay of the picture
 };
 
@@ -2714,13 +2665,6 @@ function pointsPacket(xy, rgb, n) {
   return out;
 }
 
-function parseIp(text) {
-  const m = /^\s*(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\s*$/.exec(text || "");
-  if (!m) return null;
-  const ip = m.slice(1).map(Number);
-  return ip.every((v) => v <= 255) ? ip : null;
-}
-
 function hexRgb(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
   const v = m ? parseInt(m[1], 16) : 0x00ff00;
@@ -2730,18 +2674,18 @@ function hexRgb(hex) {
 const clamp16 = (v) => (v > 32767 ? 32767 : v < -32768 ? -32768 : Math.round(v));
 
 class LaserOut {
-  // send(ip4, port, payload: Uint8Array) -> bool   (false: not sent)
+  // send(payload: Uint8Array) -> bool: one ILW packet to the board (false: not sent)
   // ledColor: () => ({ r, g, b }) 0..1, the colour going to the LEDs right now
   // hasLight: () => whether a light calculation is running (else the shapes
   // follow the bass instead of the light output)
   constructor({ send, storage = store, ledColor = null, hasLight = null }) {
     this.ledColor = ledColor;
     this.hasLight = hasLight;
-    this.sendUdp = send;
+    this.send = send;
     this.storage = storage;
     this.cfg = { ...LASER_DEFAULTS, ...storage.get("laser", {}) };
     if (this.cfg.rainbow) this.cfg.colorMode = "rainbow";   // older setting
-    delete this.cfg.rainbow;
+    for (const k of ["rainbow", "ip", "port", "link"]) delete this.cfg[k];   // older settings
     this.running = false;
     this.resetStream();
     this.stats = { points: 0, packets: 0, failed: 0, blanked: 0 };
@@ -2776,17 +2720,11 @@ class LaserOut {
     this.hue = 0;
   }
 
-  // Over USB the address is not used (the link goes to the board itself).
-  get ip() { return this.cfg.link === "usb" ? [0, 0, 0, 0] : parseIp(this.cfg.ip); }
-
   sendConfig() {
-    const ip = this.ip;
-    if (!ip) return false;
-    return this.sendUdp(ip, this.cfg.port, configPacket(this.cfg.pps));
+    return this.send(configPacket(this.cfg.pps));
   }
 
   start() {
-    if (!this.ip) throw new Error("Laser: ungültige IP-Adresse");
     this.resetStream();
     this.running = true;
     this.stats = { points: 0, packets: 0, failed: 0, blanked: 0 };
@@ -2803,8 +2741,7 @@ class LaserOut {
     if (!this.running) return;
     this.flush();
     this.running = false;
-    const ip = this.ip;
-    if (ip) this.sendUdp(ip, this.cfg.port, controlPacket(ILW.CMD_STOP));
+    this.send(controlPacket(ILW.CMD_STOP));
   }
 
   offsetX() { return clamp16(this.cfg.offX * 32767); }
@@ -2962,28 +2899,25 @@ class LaserOut {
   }
 
   flush() {
-    // USB: the same CONFIG again every second, without CLEAR. The board takes
-    // it as a keep-alive; after a board restart or a long gap it switches the
-    // output back on by itself. (Over UDP not: firmware without the keep-alive
-    // would clear its buffer.)
-    if (this.cfg.link === "usb" && this.running) {
+    // The same CONFIG again every second, without CLEAR. The board
+    // (0.2.0-edfix8+) takes it as a keep-alive; after a board restart or a
+    // gap over 0.5 s it switches the output back on by itself.
+    if (this.running) {
       const now = performance.now();
       if (!(now - this.cfgSentAt < 1000)) {
         this.cfgSentAt = now;
-        const ip = this.ip;
-        if (ip) this.sendUdp(ip, this.cfg.port, configPacket(this.cfg.pps, ILW.CFG_OUTPUT_ENABLE));
+        this.send(configPacket(this.cfg.pps, ILW.CFG_OUTPUT_ENABLE));
       }
     }
     if (this.n === 0) return;
-    const ip = this.ip;
     const pkt = pointsPacket(this.xy, this.rgb, this.n);
-    if (ip && this.sendUdp(ip, this.cfg.port, pkt)) { this.stats.packets++; this.stats.points += this.n; }
+    if (this.send(pkt)) { this.stats.packets++; this.stats.points += this.n; }
     else this.stats.failed += this.n;
     this.n = 0;
   }
 }
 
-return { MAX_PPP, ILW, LASER_DEFAULTS, configPacket, controlPacket, pointsPacket, parseIp, LaserOut };
+return { MAX_PPP, ILW, LASER_DEFAULTS, configPacket, controlPacket, pointsPacket, LaserOut };
 })();
 
 // ===== boardusb.js =====
@@ -3336,7 +3270,7 @@ const { Engine } = __engine;
 const { Devices } = __devices;
 const { SerialRgb, isUsbSerial } = __serialrgb;
 const { ScreenColor } = __screencolor;
-const { Gateway, packet, wifiPacket, udpPacket, CMD } = __gateway;
+const { Gateway, packet, wifiPacket, CMD } = __gateway;
 const { LaserOut } = __laser;
 const { BoardLink, boardPorts } = __boardusb;
 const { LASER_MODES } = __laser_shapes;
@@ -3360,18 +3294,14 @@ let testTimer = null;
 const gateway = new Gateway({ onMessage: onGatewayMessage, onState: onGatewayState });
 const devices = new Devices($("devices"), gateway);
 const serialRgb = new SerialRgb({ onState: onSerialState });
-// Laser: stereo audio as XY points, ILW-UDP through the gateway (firmware v13+).
+// Laser: stereo audio as XY points, ILW straight over the ILDAWaveX16's USB-C.
 const laser = new LaserOut({
   ledColor: () => light,
   hasLight: () => Boolean(engine.runner),
-  send: (ip, port, payload) => laser.cfg.link === "usb"
-    ? boardLink.connected && boardLink.send(payload)
-    : gateway.connected && gateway.sendStream(udpPacket(ip, port, payload)),
+  send: (payload) => boardLink.connected && boardLink.send(payload),
 });
-// Laser straight over the board's USB-C (no Wi-Fi in the path).
 const boardLink = new BoardLink({ onState: onBoardState });
 gateway.skipPort = (p) => boardPorts.has(p) || p === boardLink.port;
-const LASER_MIN_FW = 13;
 // T-Dongle-S3: its RGB LED mirrors the main light (sent along with every DMX write).
 devices.ledSync = store.get("ledSync", false);
 $("ledsync").checked = devices.ledSync;
@@ -3959,8 +3889,6 @@ function onGatewayMessage(msg) {
     case "hello":
       clearTimeout(helloTimer);
       gwInfo = msg;
-      if (laser.cfg.enabled && reportedVersion(msg) < LASER_MIN_FW)
-        log(`Laser braucht Gateway-Firmware v${LASER_MIN_FW} (Befehl UDP), läuft: v${reportedVersion(msg)}`);
       $("ledsync-field").hidden = !msg.rgbled;
       $("gw-info").textContent = `${msg.fw} · ${msg.mode === "ap" ? "Access Point" : "Station"} „${msg.ssid}“, Kanal ${msg.ch}, IP ${msg.ip}` +
         (msg.wifi ? "" : " · WLAN nicht verbunden") +
@@ -3982,7 +3910,7 @@ function onGatewayMessage(msg) {
     case "gw": {
       const s = gateway.stats;
       $("gw-live").textContent = `Gateway: ${msg.in} Pakete/s von USB, ${msg.out} Art-Net/s gesendet` +
-        (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.udp != null ? `, ${msg.udp} Laser-UDP/s` + (msg.udperr ? ` (${msg.udperr} Fehler)` : "") : "") + (msg.retry ? `, ${msg.retry} nachgesendet (WLAN-Puffer voll)` : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
+        (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.retry ? `, ${msg.retry} nachgesendet (WLAN-Puffer voll)` : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
         (msg.nonode ? `, ${msg.nonode} per Broadcast (noch kein Knoten gefunden)` : "") +
         (msg.nodes != null ? `, ${msg.nodes} Knoten` : "") +
         `, ${msg.sta} WLAN-Client(s)` + (msg.ips ? ` (${msg.ips})` : "") + `, längste Loop ${msg.loop} µs` + (msg.rssi ? `, RSSI ${msg.rssi} dBm` : "");
@@ -4196,7 +4124,7 @@ async function init() {
     // Two Espressif ports allowed (dongle + ILDAWave, same USB IDs): find the
     // board first, so the gateway does not take its port.
     const esp = (await navigator.serial.getPorts()).filter((p) => p.getInfo().usbVendorId === 0x303a);
-    if (laser.cfg.link === "usb" || esp.length > 1) await autoConnectBoard(esp);
+    if (laser.cfg.enabled || esp.length > 1) await autoConnectBoard(esp);
     if (await gateway.knownPort()) gateway.connect({ pick: false }).catch(() => {});
     if (serialRgb.cfg.enabled && await serialRgb.knownPort()) serialRgb.connect({ pick: false }).catch((err) => onSerialState(false, err.message));
   }
@@ -4273,36 +4201,28 @@ async function connectBoard(opts) {
 }
 
 function onBoardState(connected, reason) {
-  updateLaserLinkUi();
+  updateBoardButton();
   if (connected) {
     log(`Laser-Board per USB: ${boardLink.info.product || "ILDAWave"} ${boardLink.info.fw || ""}`);
-    if (laser.running && laser.cfg.link === "usb") laser.sendConfig();   // a restarted board: configure it again
+    if (laser.running) laser.sendConfig();   // a restarted board: configure it again
   } else if (reason) {
     log("Laser-Board USB: " + reason);
   }
 }
 
-function updateLaserLinkUi() {
-  const usb = laser.cfg.link === "usb";
-  $("laser-ip-field").hidden = usb;
+function updateBoardButton() {
   const btn = $("laser-usb-btn");
-  btn.hidden = !usb;
   btn.textContent = boardLink.connected ? `Board verbunden (${boardLink.info.fw || "?"}) · trennen` : "Board verbinden";
   btn.classList.toggle("active", boardLink.connected);
 }
 
 function startLaser() {
   if (!laser.cfg.enabled || !feed.running || laser.running) return;
-  if (laser.cfg.link !== "usb" && gwInfo && reportedVersion(gwInfo) < LASER_MIN_FW) {
-    setStatus($("laser-status"), `Gateway-Firmware v${LASER_MIN_FW} nötig`, true);
-    return;
-  }
   try {
     // At most ~150 ms of points may wait for the USB link; older ones are dropped.
-    gateway.maxStreamBytes = Math.max(8192, Math.round(laser.cfg.pps * 0.15 * 7.2));
-    boardLink.maxQueueBytes = gateway.maxStreamBytes;
+    boardLink.maxQueueBytes = Math.max(8192, Math.round(laser.cfg.pps * 0.15 * 7.2));
     laser.start();
-    setStatus($("laser-status"), "läuft");
+    setStatus($("laser-status"), boardLink.connected ? "läuft" : "läuft, Board nicht verbunden", !boardLink.connected);
   } catch (err) {
     setStatus($("laser-status"), err.message, true);
   }
@@ -4312,7 +4232,6 @@ function initLaserUi() {
   const c = laser.cfg;
   const nums = ["size", "gain", "intensity", "offX", "offY", "bright", "blank", "minBright", "thrR", "thrG", "thrB", "lvlR", "lvlG", "lvlB"];
   $("laser-enabled").checked = c.enabled;
-  $("laser-ip").value = c.ip;
   $("laser-pps").value = c.pps;
   $("laser-holdMs").value = c.holdMs;
   $("laser-leadMs").value = c.leadMs;
@@ -4337,31 +4256,16 @@ function initLaserUi() {
   for (const [v, label] of LASER_MODES) $("laser-mode").append(new Option(label, v));
   $("laser-mode").value = c.mode;
   $("laser-mode").addEventListener("change", (e) => laser.set("mode", e.target.value));
-  $("laser-link").value = c.link;
-  $("laser-link").addEventListener("change", (e) => {
-    const was = laser.running;
-    if (was) laser.stop();
-    laser.set("link", e.target.value);
-    updateLaserLinkUi();
-    if (was) startLaser();
-  });
   $("laser-usb-btn").addEventListener("click", async () => {
     if (boardLink.port) { await boardLink.close(); return; }
     connectBoard({ pick: true });
   });
-  updateLaserLinkUi();
+  updateBoardButton();
 
   $("laser-enabled").addEventListener("change", (e) => {
     laser.set("enabled", e.target.checked);
     if (e.target.checked) startLaser();
     else { laser.stop(); setStatus($("laser-status"), "aus"); }
-  });
-  $("laser-ip").addEventListener("change", (e) => {
-    const was = laser.running;
-    if (was) laser.stop();
-    laser.set("ip", e.target.value.trim());
-    if (!laser.ip) setStatus($("laser-status"), "IP ungültig", true);
-    else if (was) startLaser();
   });
   $("laser-pps").addEventListener("change", (e) => {
     const v = Math.max(1000, Math.min(100000, Math.round(+e.target.value / 100) * 100)) || 30000;
@@ -4384,16 +4288,13 @@ function initLaserUi() {
 
   setInterval(() => {
     if (!laser.running) return;
-    const usb = laser.cfg.link === "usb";
-    const st = laser.stats, d = usb ? boardLink.stats.dropped : gateway.stats.streamDropped;
+    const st = laser.stats, d = boardLink.stats.dropped;
     const pts = st.points, blank = st.blanked;
     setStatus($("laser-status"),
       `${pts} Punkte/s` + (pts ? ` · ${Math.round(100 * blank / pts)} % dunkel` : "") +
-      (usb ? " · USB" : "") +
-      (st.failed ? ` · ${st.failed} ohne ${usb ? "Board-Verbindung" : "Gateway"}` : "") + (d ? ` · ${d} Pakete verworfen (USB-Stau)` : ""),
+      (st.failed ? ` · ${st.failed} nicht gesendet (Board nicht verbunden)` : "") + (d ? ` · ${d} Pakete verworfen (USB-Stau)` : ""),
       Boolean(st.failed || d));
     st.points = 0; st.packets = 0; st.failed = 0; st.blanked = 0;
-    gateway.stats.streamDropped = 0;
     boardLink.stats.dropped = 0;
   }, 1000);
 }

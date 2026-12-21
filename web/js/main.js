@@ -17,7 +17,7 @@ import { Engine } from "./engine.js";
 import { Devices } from "./devices.js";
 import { SerialRgb, isUsbSerial } from "./serialrgb.js";
 import { ScreenColor } from "./screencolor.js";
-import { Gateway, packet, wifiPacket, udpPacket, CMD } from "./gateway.js";
+import { Gateway, packet, wifiPacket, CMD } from "./gateway.js";
 import { LaserOut } from "./laser.js";
 import { BoardLink, boardPorts } from "./boardusb.js";
 import { LASER_MODES } from "./laser-shapes.js";
@@ -42,18 +42,14 @@ let testTimer = null;
 const gateway = new Gateway({ onMessage: onGatewayMessage, onState: onGatewayState });
 const devices = new Devices($("devices"), gateway);
 const serialRgb = new SerialRgb({ onState: onSerialState });
-// Laser: stereo audio as XY points, ILW-UDP through the gateway (firmware v13+).
+// Laser: stereo audio as XY points, ILW straight over the ILDAWaveX16's USB-C.
 const laser = new LaserOut({
   ledColor: () => light,
   hasLight: () => Boolean(engine.runner),
-  send: (ip, port, payload) => laser.cfg.link === "usb"
-    ? boardLink.connected && boardLink.send(payload)
-    : gateway.connected && gateway.sendStream(udpPacket(ip, port, payload)),
+  send: (payload) => boardLink.connected && boardLink.send(payload),
 });
-// Laser straight over the board's USB-C (no Wi-Fi in the path).
 const boardLink = new BoardLink({ onState: onBoardState });
 gateway.skipPort = (p) => boardPorts.has(p) || p === boardLink.port;
-const LASER_MIN_FW = 13;
 // T-Dongle-S3: its RGB LED mirrors the main light (sent along with every DMX write).
 devices.ledSync = store.get("ledSync", false);
 $("ledsync").checked = devices.ledSync;
@@ -641,8 +637,6 @@ function onGatewayMessage(msg) {
     case "hello":
       clearTimeout(helloTimer);
       gwInfo = msg;
-      if (laser.cfg.enabled && reportedVersion(msg) < LASER_MIN_FW)
-        log(`Laser braucht Gateway-Firmware v${LASER_MIN_FW} (Befehl UDP), läuft: v${reportedVersion(msg)}`);
       $("ledsync-field").hidden = !msg.rgbled;
       $("gw-info").textContent = `${msg.fw} · ${msg.mode === "ap" ? "Access Point" : "Station"} „${msg.ssid}“, Kanal ${msg.ch}, IP ${msg.ip}` +
         (msg.wifi ? "" : " · WLAN nicht verbunden") +
@@ -664,7 +658,7 @@ function onGatewayMessage(msg) {
     case "gw": {
       const s = gateway.stats;
       $("gw-live").textContent = `Gateway: ${msg.in} Pakete/s von USB, ${msg.out} Art-Net/s gesendet` +
-        (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.udp != null ? `, ${msg.udp} Laser-UDP/s` + (msg.udperr ? ` (${msg.udperr} Fehler)` : "") : "") + (msg.retry ? `, ${msg.retry} nachgesendet (WLAN-Puffer voll)` : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
+        (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.retry ? `, ${msg.retry} nachgesendet (WLAN-Puffer voll)` : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
         (msg.nonode ? `, ${msg.nonode} per Broadcast (noch kein Knoten gefunden)` : "") +
         (msg.nodes != null ? `, ${msg.nodes} Knoten` : "") +
         `, ${msg.sta} WLAN-Client(s)` + (msg.ips ? ` (${msg.ips})` : "") + `, längste Loop ${msg.loop} µs` + (msg.rssi ? `, RSSI ${msg.rssi} dBm` : "");
@@ -878,7 +872,7 @@ async function init() {
     // Two Espressif ports allowed (dongle + ILDAWave, same USB IDs): find the
     // board first, so the gateway does not take its port.
     const esp = (await navigator.serial.getPorts()).filter((p) => p.getInfo().usbVendorId === 0x303a);
-    if (laser.cfg.link === "usb" || esp.length > 1) await autoConnectBoard(esp);
+    if (laser.cfg.enabled || esp.length > 1) await autoConnectBoard(esp);
     if (await gateway.knownPort()) gateway.connect({ pick: false }).catch(() => {});
     if (serialRgb.cfg.enabled && await serialRgb.knownPort()) serialRgb.connect({ pick: false }).catch((err) => onSerialState(false, err.message));
   }
@@ -955,36 +949,28 @@ async function connectBoard(opts) {
 }
 
 function onBoardState(connected, reason) {
-  updateLaserLinkUi();
+  updateBoardButton();
   if (connected) {
     log(`Laser-Board per USB: ${boardLink.info.product || "ILDAWave"} ${boardLink.info.fw || ""}`);
-    if (laser.running && laser.cfg.link === "usb") laser.sendConfig();   // a restarted board: configure it again
+    if (laser.running) laser.sendConfig();   // a restarted board: configure it again
   } else if (reason) {
     log("Laser-Board USB: " + reason);
   }
 }
 
-function updateLaserLinkUi() {
-  const usb = laser.cfg.link === "usb";
-  $("laser-ip-field").hidden = usb;
+function updateBoardButton() {
   const btn = $("laser-usb-btn");
-  btn.hidden = !usb;
   btn.textContent = boardLink.connected ? `Board verbunden (${boardLink.info.fw || "?"}) · trennen` : "Board verbinden";
   btn.classList.toggle("active", boardLink.connected);
 }
 
 function startLaser() {
   if (!laser.cfg.enabled || !feed.running || laser.running) return;
-  if (laser.cfg.link !== "usb" && gwInfo && reportedVersion(gwInfo) < LASER_MIN_FW) {
-    setStatus($("laser-status"), `Gateway-Firmware v${LASER_MIN_FW} nötig`, true);
-    return;
-  }
   try {
     // At most ~150 ms of points may wait for the USB link; older ones are dropped.
-    gateway.maxStreamBytes = Math.max(8192, Math.round(laser.cfg.pps * 0.15 * 7.2));
-    boardLink.maxQueueBytes = gateway.maxStreamBytes;
+    boardLink.maxQueueBytes = Math.max(8192, Math.round(laser.cfg.pps * 0.15 * 7.2));
     laser.start();
-    setStatus($("laser-status"), "läuft");
+    setStatus($("laser-status"), boardLink.connected ? "läuft" : "läuft, Board nicht verbunden", !boardLink.connected);
   } catch (err) {
     setStatus($("laser-status"), err.message, true);
   }
@@ -994,7 +980,6 @@ function initLaserUi() {
   const c = laser.cfg;
   const nums = ["size", "gain", "intensity", "offX", "offY", "bright", "blank", "minBright", "thrR", "thrG", "thrB", "lvlR", "lvlG", "lvlB"];
   $("laser-enabled").checked = c.enabled;
-  $("laser-ip").value = c.ip;
   $("laser-pps").value = c.pps;
   $("laser-holdMs").value = c.holdMs;
   $("laser-leadMs").value = c.leadMs;
@@ -1019,31 +1004,16 @@ function initLaserUi() {
   for (const [v, label] of LASER_MODES) $("laser-mode").append(new Option(label, v));
   $("laser-mode").value = c.mode;
   $("laser-mode").addEventListener("change", (e) => laser.set("mode", e.target.value));
-  $("laser-link").value = c.link;
-  $("laser-link").addEventListener("change", (e) => {
-    const was = laser.running;
-    if (was) laser.stop();
-    laser.set("link", e.target.value);
-    updateLaserLinkUi();
-    if (was) startLaser();
-  });
   $("laser-usb-btn").addEventListener("click", async () => {
     if (boardLink.port) { await boardLink.close(); return; }
     connectBoard({ pick: true });
   });
-  updateLaserLinkUi();
+  updateBoardButton();
 
   $("laser-enabled").addEventListener("change", (e) => {
     laser.set("enabled", e.target.checked);
     if (e.target.checked) startLaser();
     else { laser.stop(); setStatus($("laser-status"), "aus"); }
-  });
-  $("laser-ip").addEventListener("change", (e) => {
-    const was = laser.running;
-    if (was) laser.stop();
-    laser.set("ip", e.target.value.trim());
-    if (!laser.ip) setStatus($("laser-status"), "IP ungültig", true);
-    else if (was) startLaser();
   });
   $("laser-pps").addEventListener("change", (e) => {
     const v = Math.max(1000, Math.min(100000, Math.round(+e.target.value / 100) * 100)) || 30000;
@@ -1066,16 +1036,13 @@ function initLaserUi() {
 
   setInterval(() => {
     if (!laser.running) return;
-    const usb = laser.cfg.link === "usb";
-    const st = laser.stats, d = usb ? boardLink.stats.dropped : gateway.stats.streamDropped;
+    const st = laser.stats, d = boardLink.stats.dropped;
     const pts = st.points, blank = st.blanked;
     setStatus($("laser-status"),
       `${pts} Punkte/s` + (pts ? ` · ${Math.round(100 * blank / pts)} % dunkel` : "") +
-      (usb ? " · USB" : "") +
-      (st.failed ? ` · ${st.failed} ohne ${usb ? "Board-Verbindung" : "Gateway"}` : "") + (d ? ` · ${d} Pakete verworfen (USB-Stau)` : ""),
+      (st.failed ? ` · ${st.failed} nicht gesendet (Board nicht verbunden)` : "") + (d ? ` · ${d} Pakete verworfen (USB-Stau)` : ""),
       Boolean(st.failed || d));
     st.points = 0; st.packets = 0; st.failed = 0; st.blanked = 0;
-    gateway.stats.streamDropped = 0;
     boardLink.stats.dropped = 0;
   }, 1000);
 }

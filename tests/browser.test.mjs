@@ -191,70 +191,44 @@ assert.ok(tinted.length > 0, "light is on");
 assert.ok(tinted.every(([b, g, r]) => r < g * 0.25 && b > g * 0.8), "light has the screen hue (teal), not the calc hue");
 assert.equal(errors.length, 0, "no page errors");
 
-// Laser: ILW-UDP through the gateway (cmd 0x0B, firmware >= 13)
+// Laser over USB straight to the ILDAWave: "Board verbinden" (picker), HELLO,
+// then ILW frames on the board's port and nothing through the gateway
 await page.click("#start-btn");                               // stop the screen capture
-await page.evaluate(() => window.__emit('{"t":"hello","ver":14,"fw":"esp32s3-artnet-gw 14","board":"t-dongle-s3","mode":"ap","ssid":"ART-NET","ch":6,"ip":"192.168.4.1","wifi":true,"rgbled":true}\n'));
 await page.select("#input-select", "test");
-await page.$eval("#laser-ip", (el) => { el.value = "192.168.4.3"; el.dispatchEvent(new Event("change")); });
 await page.$eval("#laser-pps", (el) => { el.value = "20000"; el.dispatchEvent(new Event("change")); });
 await page.select("#laser-mode", "hex");
 await page.select("#laser-colorMode", "leds");
 await page.$eval("#laser-enabled", (el) => { el.checked = true; el.dispatchEvent(new Event("change")); });
-await page.evaluate(() => { window.__written.length = 0; });
-await page.click("#start-btn");
-await new Promise((r) => setTimeout(r, 2000));
-const laserStatus = await page.$eval("#laser-status", (el) => el.textContent);
-await page.click("#start-btn");                               // stop: the laser gets STOP
-await new Promise((r) => setTimeout(r, 300));
-const udp = [];
-let cur4 = [];
-for (const b of await page.evaluate(() => window.__written.slice())) {
-  if (b === 0) { const p = cobsDecode(cur4); if (p[0] === 11) udp.push(p); cur4 = []; } else cur4.push(b);
-}
-const ilw = udp.map((p) => ({ ip: p.slice(1, 5).join("."), port: p[5] | (p[6] << 8), d: p.slice(7, -1) }));
-const pts = ilw.filter((u) => u.d[1] === 2);
-const nPts = pts.reduce((n, u) => n + u.d[2], 0);
-const litPts = pts.flatMap((u) => Array.from({ length: u.d[2] }, (_, i) => u.d.slice(3 + 7 * i + 4, 3 + 7 * i + 7))).filter((c) => c.some((v) => v > 0)).length;
-console.log("laser:", { status: laserStatus, udp: udp.length, points: nPts, lit: litPts, first: ilw[0] && ilw[0].d.slice(0, 7), last: ilw.at(-1) && ilw.at(-1).d });
-assert.ok(ilw.every((u) => u.ip === "192.168.4.3" && u.port === 45457), "to the DAC's ILW port");
-assert.deepEqual(ilw[0].d.slice(0, 5), [0x49, 1, 1, 5, 3], "starts with CONFIG XYRGB8, output on + clear");
-assert.equal(ilw[0].d[5] | (ilw[0].d[6] << 8), 200, "rate 20000 pps");
-assert.ok(pts.every((u) => u.d[2] <= 200 && u.d.length === 3 + 7 * u.d[2]), "POINTS <= 200 per datagram, well formed");
-assert.ok(nPts > 25000 && nPts < 50000, "about the point rate for ~2 s (plus lead-in)");
-assert.ok(litPts > 1000, "the beam is on with the LED colour");
-assert.deepEqual(ilw.at(-1).d, [0x49, 3, 0], "ends with CONTROL STOP");
-assert.equal(errors.length, 0, "no page errors");
-
-// Laser over USB straight to the board: link switch, "Board verbinden", ILW frames on the board port
-await page.select("#laser-link", "usb");
-assert.equal(await page.$eval("#laser-ip-field", (el) => el.hidden), true, "USB: no IP field");
-assert.equal(await page.$eval("#laser-usb-btn", (el) => el.hidden), false, "USB: connect button");
 await page.evaluate(() => { window.__pickBoard = true; });
 await page.click("#laser-usb-btn");
 await page.waitForFunction(() => document.querySelector("#laser-usb-btn").textContent.includes("edfix8"));
 await page.evaluate(() => { window.__board.length = 0; window.__written.length = 0; });
 await page.click("#start-btn");
-await new Promise((r) => setTimeout(r, 1500));
-const usbStatus = await page.$eval("#laser-status", (el) => el.textContent);
-await page.click("#start-btn");
+await new Promise((r) => setTimeout(r, 2000));
+const laserStatus = await page.$eval("#laser-status", (el) => el.textContent);
+await page.click("#start-btn");                               // stop: the laser gets STOP
 await new Promise((r) => setTimeout(r, 300));
 const bframes = [];
 let cur5 = [];
 for (const b of await page.evaluate(() => window.__board.slice())) {
   if (b === 0) { const d = cobsDecode(cur5); bframes.push(d.slice(0, -1)); cur5 = []; } else cur5.push(b);
 }
-const bpts = bframes.filter((d) => d[1] === 2).reduce((n, d) => n + d[2], 0);
-const viaGw = [];
-let cur6 = [];
+const pts = bframes.filter((d) => d[1] === 2);
+const nPts = pts.reduce((n, d) => n + d[2], 0);
+const litPts = pts.flatMap((d) => Array.from({ length: d[2] }, (_, i) => d.slice(3 + 7 * i + 4, 3 + 7 * i + 7))).filter((c) => c.some((v) => v > 0)).length;
+let viaGw = 0, cur6 = [];
 for (const b of await page.evaluate(() => window.__written.slice())) {
-  if (b === 0) { const p = cobsDecode(cur6); if (p[0] === 11) viaGw.push(p); cur6 = []; } else cur6.push(b);
+  if (b === 0) { if (cobsDecode(cur6)[0] === 0x49) viaGw++; cur6 = []; } else cur6.push(b);
 }
-console.log("laser usb:", { status: usbStatus, frames: bframes.length, points: bpts, viaGateway: viaGw.length });
-assert.deepEqual(bframes[0].slice(0, 5), [0x49, 1, 1, 5, 3], "USB: CONFIG first");
-assert.ok(bpts > 20000, "USB: points at the point rate");
-assert.deepEqual(bframes.at(-1), [0x49, 3, 0], "USB: STOP last");
-assert.equal(viaGw.length, 0, "USB: nothing through the gateway");
-assert.ok(usbStatus.includes("USB"), "status says USB");
+console.log("laser:", { status: laserStatus, frames: bframes.length, points: nPts, lit: litPts, first: bframes[0] && bframes[0].slice(0, 7), last: bframes.at(-1), viaGateway: viaGw });
+assert.deepEqual(bframes[0].slice(0, 5), [0x49, 1, 1, 5, 3], "starts with CONFIG XYRGB8, output on + clear");
+assert.equal(bframes[0][5] | (bframes[0][6] << 8), 200, "rate 20000 pps");
+assert.ok(pts.every((d) => d[2] <= 200 && d.length === 3 + 7 * d[2]), "POINTS <= 200 per packet, well formed");
+assert.ok(nPts > 25000 && nPts < 50000, "about the point rate for ~2 s (plus lead-in)");
+assert.ok(litPts > 1000, "the beam is on with the LED colour");
+assert.ok(bframes.filter((d) => d[1] === 1).slice(1).every((d) => d[4] === 1), "keep-alive CONFIG without clear");
+assert.deepEqual(bframes.at(-1), [0x49, 3, 0], "ends with CONTROL STOP");
+assert.equal(viaGw, 0, "nothing for the laser through the gateway");
 assert.equal(errors.length, 0, "no page errors");
 await browser.close();
 console.log("OK");

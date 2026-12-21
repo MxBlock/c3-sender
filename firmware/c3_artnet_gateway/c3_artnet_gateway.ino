@@ -68,7 +68,7 @@
 #endif
 
 // ================= config =================
-#define FW_VERSION 14                   // bump on every release: the web app offers the update when it sees an older one
+#define FW_VERSION 15                   // bump on every release: the web app offers the update when it sees an older one
 #if CONFIG_IDF_TARGET_ESP32S3
 #define BOARD "t-dongle-s3"
 #define HAS_BOARD_UI 1
@@ -99,7 +99,7 @@ bool        apMode = true;
 uint8_t     wifiCh = DEFAULT_CH;
 String      ssid, pass;
 
-uint8_t  rxBuf[2048];                  // COBS-encoded bytes of the current frame
+uint8_t  rxBuf[700];                   // COBS-encoded bytes of the current frame
 uint16_t rxLen = 0;
 bool     rxOverflow = false;
 uint8_t  pkt[18 + 512];
@@ -117,7 +117,7 @@ int      lastErrno = 0;
 uint8_t  nNodes = 0;
 volatile uint32_t pollAtMs = 0;        // != 0: poll at this time (a station just got its IP)
 
-struct Stats { uint32_t in, out, err, bad, noNode, loopUs, udpIn, udpErr, retry; };
+struct Stats { uint32_t in, out, err, bad, noNode, loopUs, retry; };
 Stats    st = {};
 uint32_t lastStatsMs = 0, lastPollMs = 0, lastInMs = 0;
 
@@ -180,8 +180,8 @@ IPAddress subnetBroadcast() {
 }
 
 // One datagram. errno 12 (ENOMEM) means the WLAN TX buffers are full for a
-// moment (several nodes + the laser stream): wait 1 ms and try again instead
-// of dropping the packet.
+// moment (several nodes at a high frame rate): wait 1 ms and try again
+// instead of dropping the packet.
 bool udpSend(IPAddress ip, uint16_t port, const uint8_t* data, size_t len) {
   for (int attempt = 0; attempt < 3; attempt++) {
     udp.beginPacket(ip, port);
@@ -431,13 +431,6 @@ void applyWifi(const uint8_t* b, int n) {
   ESP.restart();
 }
 
-// 0x0B UDP: ip[4] port(u16 LE) payload -> one datagram (laser: ILW-UDP to the DAC).
-void sendUdpRaw(const uint8_t* b, int n) {
-  if (n < 7) { st.bad++; return; }
-  st.udpIn++; lastInMs = millis();
-  if (!udpSend(IPAddress(b[0], b[1], b[2], b[3]), b[4] | (b[5] << 8), b + 6, n - 6)) st.udpErr++;
-}
-
 void handleFrame(uint8_t* buf, int len) {
   int n = cobsDecode(buf, len);
   if (n < 2) { st.bad++; return; }
@@ -466,7 +459,6 @@ void handleFrame(uint8_t* buf, int len) {
       if (bl >= 3) boardLedSync(body);
 #endif
       break;
-    case 0x0B: sendUdpRaw(body, bl); break;
     default: st.bad++;
   }
 }
@@ -570,9 +562,9 @@ void loop() {
     int k = 0;
     for (uint8_t i = 0; i < nStations; i++)
       k += snprintf(ips + k, sizeof ips - k, "%s%s", i ? "," : "", IPAddress(stations[i]).toString().c_str());
-    snprintf(b, sizeof b, "{\"t\":\"gw\",\"in\":%u,\"out\":%u,\"err\":%u,\"bad\":%u,\"nonode\":%u,\"nodes\":%u,\"loop\":%u,\"sta\":%d,\"rssi\":%d,\"heap\":%u,\"udp\":%u,\"udperr\":%u,\"retry\":%u,\"ips\":\"%s\"}",
+    snprintf(b, sizeof b, "{\"t\":\"gw\",\"in\":%u,\"out\":%u,\"err\":%u,\"bad\":%u,\"nonode\":%u,\"nodes\":%u,\"loop\":%u,\"sta\":%d,\"rssi\":%d,\"heap\":%u,\"retry\":%u,\"ips\":\"%s\"}",
       (unsigned)st.in, (unsigned)st.out, (unsigned)st.err, (unsigned)st.bad, (unsigned)st.noNode, (unsigned)nNodes, (unsigned)st.loopUs,
-      sta, apMode ? 0 : (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), (unsigned)st.udpIn, (unsigned)st.udpErr, (unsigned)st.retry, ips);
+      sta, apMode ? 0 : (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), (unsigned)st.retry, ips);
     sendLine(b);
 #ifdef HAS_BOARD_UI
     publishStatus(sta);

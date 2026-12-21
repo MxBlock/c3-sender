@@ -23,7 +23,7 @@ Basis: `MxBlock/live-light` @ `9847886` (18.11.2026). `engine.js`, `calc.js`, `l
 | `tools/build.mjs` | `node tools/build.mjs` erzeugt `generated.js` und `dist/` neu (nur Node, keine Pakete) |
 | `tools/build_firmware.sh` | Firmware → `firmware/build/*.bin` (arduino-cli), Grundlage für den Browser-Flasher |
 | `.github/workflows/pages.yml` | `git push` → Firmware + App bauen → GitHub Pages |
-| `tests/browser.test.mjs` | E2E-Test mit simuliertem C3 (Mock-Serial, Testsignal), auch der Laser über `0x0B` (CONFIG, POINTS ≤ 200, STOP) und „USB direkt am Board“ (HELLO, Frames am Board-Port, nichts über das Gateway) |
+| `tests/browser.test.mjs` | E2E-Test mit simuliertem C3 (Mock-Serial, Testsignal), auch der Laser über USB am Board (HELLO, CONFIG, POINTS ≤ 200, Lebenszeichen, STOP, nichts über das Gateway) |
 | `tests/site.test.mjs` | Gehostete Version: installierbar, offline, Update-Angebot, esptool-js lädt |
 
 ## Inbetriebnahme
@@ -128,8 +128,9 @@ Läuft unabhängig vom C3; beide Ausgänge können gleichzeitig aktiv sein.
 | `0x05` FREAD `name\0` | Datei aus LittleFS als `fbegin` / `fdata` (Base64, 768 B) / `fend` |
 | `0x06`–`0x08` FWBEGIN/FWDATA/FWEND | Datei schreiben, je Chunk (512 B) ein `fack` mit dem Offset, erst `name.tmp`, dann umbenennen |
 | `0x09` FINFO `name\0` | `{"t":"finfo","size"}`, −1 = fehlt |
-| `0x0B` UDP | `ip[4] port(u16 LE) payload[n]` → ein UDP-Datagramm (ab v13, für den Laser: ILW-UDP an den DAC). Empfangspuffer 2048 B, also bis 255 Punkte pro Paket |
 | C3 → Browser | eine JSON-Zeile pro Nachricht: `hello`, `node`, `gone` (Knoten 16 s ohne ArtPollReply), `stats` (weitergeleitete Knoten-Stats von UDP 6455), `gw` (1/s), `log` |
+
+Meldet das WLAN beim Senden `errno 12` (Sendepuffer kurz voll, viele Knoten mit hoher Bildrate), versucht die Firmware es bis zu dreimal mit 1 ms Pause (ab v14). Die Gateway-Zeile zeigt das als „nachgesendet“.
 
 Der Browser rendert die DMX-Daten selbst. Der C3 macht nur den Art-Net-Rahmen. Neue Geräte oder Layouts brauchen deshalb kein Reflash.
 
@@ -137,27 +138,31 @@ Der Browser rendert die DMX-Daten selbst. Der C3 macht nur den Art-Net-Rahmen. N
 
 ```
 Audio (Stereo) ─► xy-tap-Worklet ─► laser.js: links = X, rechts = Y, auf Punktrate umgerechnet
-               ─► ILW-POINTS (XYRGB8) ─┬► USB direkt am Board (Web Serial, empfohlen)
-                                       └► Gateway 0x0B UDP ─► WLAN ─► ILDAWaveX16 :45457
+               ─► ILW-POINTS (XYRGB8) ─► boardusb.js ─► Web Serial ─► USB-C des ILDAWaveX16
 ```
 
-**Verbindung „USB direkt am Board“ (empfohlen):** Das ILDAWave hängt mit seinem USB-C am PC, die App öffnet es per Web Serial („Board verbinden“, beim ersten Mal Port wählen, danach automatisch, auch nach einem Neustart des Boards). Dieselben ILW-Pakete gehen als Frames `COBS(Datagramm + XOR) 0x00` über USB. USB hat Flusskontrolle: nichts geht verloren, kein WLAN im Weg. Das WLAN des Boards kann aus bleiben, damit fallen auch die Störungen durch den Funk auf X/Y weg. Die App schickt dabei jede Sekunde ein CONFIG ohne „Puffer leeren“ als Lebenszeichen: Nach einem Neustart oder einer Pause über 0,5 s schaltet das Board die Ausgabe selbst wieder ein. Braucht die gepatchte Board-Firmware (0.2.0-edfix8, siehe stanleyondrus/ILDAWaveX16V2#14); ob ein ILDAWave antwortet, prüft die App mit einem HELLO (`0x49 0x7F`, Antwort `{"t":"ilw",...}`). Gemessen: 10 s bei 24 kpps, 241.200 Punkte gesendet und angekommen, 0 Unterläufe, 0 verworfen.
+Das ILDAWave hängt mit seinem eigenen USB-C am PC, auf dem die App läuft. „Board verbinden“ in der Laser-Leiste öffnet es per Web Serial: beim ersten Mal Port wählen, danach verbindet die Seite es selbst, auch nach einem Neustart des Boards. Die App erkennt es an der Antwort auf ein HELLO (`0x49 0x7F` → `{"t":"ilw",…}`). Der Dongle und das Board haben dieselben USB-IDs, deshalb sucht die App beim Laden zuerst das Board, und das Gateway nimmt dessen Port nicht.
 
-**Warum nicht mehr WLAN:** Über den Dongle kam das Board zeitweise nur auf −84 dBm Empfang, dann kamen nur ~6.400 von 24.000 Punkten/s an, mit Pausen bis 300 ms (siehe Issue #1). Über WLAN geht es, wenn die Funkstrecke gut ist.
+Über USB gehen dieselben ILW-Pakete, die das Board auch per UDP (Port 45457) annimmt, als Frames `COBS(Datagramm + XOR) 0x00`. USB hat Flusskontrolle: nichts geht verloren, nichts kommt in falscher Reihenfolge an. Das WLAN des Boards wird dafür nicht gebraucht und kann aus bleiben, damit fallen auch die Störungen durch den Funk auf X/Y weg. Jede Sekunde geht ein CONFIG ohne „Puffer leeren“ als Lebenszeichen raus: Nach einem Neustart oder einer Pause über 0,5 s schaltet das Board die Ausgabe selbst wieder ein.
+
+**Board-Firmware:** ILW über USB und das Lebenszeichen gibt es nur in der gepatchten ESP32-Firmware (0.2.0-edfix8, Patch in stanleyondrus/ILDAWaveX16V2#14), noch nicht im offiziellen Release.
+
+Gemessen am echten Board: 10 s bei 24 kpps, 241.200 Punkte gesendet und angekommen, 0 Unterläufe, 0 verworfen; nach 0,8 s Pause ist die Ausgabe 0,3 s später von selbst wieder da.
+
+Früher ging der Laser auch über den Dongle per WLAN. Das ist entfernt, die Gründe und Messungen stehen in [docs/laser-wlan.md](docs/laser-wlan.md).
 
 | Teil | Was |
 |---|---|
-| `web/js/laser.js` | Umrechnung (lineare Interpolation, beliebige Abtastrate → Punkte/s), ILW-Pakete, Dunkeltastung bei Stille, 60 ms dunkler Vorlauf als Polster gegen Ruckler im Browser |
+| `web/js/laser.js` | Umrechnung (lineare Interpolation, beliebige Abtastrate → Punkte/s), Anzeigemodi, ILW-Pakete, Dunkeltastung bei Stille, dunkler Vorlauf (Standard 40 ms) als Polster gegen Ruckler im Browser, Lebenszeichen |
+| `web/js/laser-shapes.js` | FFT, Formen (Spektrum, Puls-Hexagon, Lissajous) |
+| `web/js/boardusb.js` | `BoardLink`: Web Serial zum ILDAWave, HELLO-Prüfung, Frames; ein Rückstau über ~150 ms wird vom ältesten Ende her verworfen |
 | `web/js/analyzer-worklet.js` | zweiter Prozessor `xy-tap`: rohe Stereo-Blöcke (256 Samples), Mono wird auf beide Kanäle kopiert |
-| `web/js/boardusb.js` | `BoardLink`: Web Serial zum ILDAWave, HELLO-Prüfung, Frames, Rückstau über ~150 ms wird vom ältesten Ende her verworfen |
-| `tests/boardusb.test.mjs` | `node tests/boardusb.test.mjs`: Framing, HELLO, Laser über USB mit Lebenszeichen, Rückstau (simuliertes Board) |
-| `web/js/gateway.js` | `udpPacket()` und `sendStream()`: Punktpakete bleiben in Reihenfolge, nur ein Rückstau über ~150 ms wird vom ältesten Ende her verworfen (Licht-Frames gewinnen weiter nur als neuester) |
-| Firmware v13 | Befehl `0x0B`, `rxBuf` 700 → 2048 B, `gw`-Zeile zählt `udp`/`udperr` |
-| `tests/laser.test.mjs` | `node tests/laser.test.mjs`, ohne Pakete |
+| `tests/laser.test.mjs` | `node tests/laser.test.mjs`: Umrechnung, Pakete, Modi, Farben, ohne Pakete |
+| `tests/boardusb.test.mjs` | `node tests/boardusb.test.mjs`: Framing, HELLO, Laser mit Lebenszeichen, Rückstau (simuliertes Board) |
 
-Panel **Laser** in der App: Verbindung (USB/WLAN), DAC-IP (nur WLAN), Punkte/s, Größe, Verstärkung, Versatz, Tauschen/Spiegeln, Farbe, Helligkeit, Dunkel-Schwelle und -Zeit. Startet und stoppt mit dem Audio. Beim Stopp geht ILW `STOP` raus.
+Panel **Laser** in der App: Board verbinden, Modus, Punkte/s, Größe, Verstärkung, Intensität, Versatz, Tauschen/Spiegeln, Farbe und Farbquelle, Mindesthelligkeit, LED-Verzögerung, Helligkeit, Dunkel-Schwelle und -Zeit, Vorlauf, Farbkalibrierung. Startet und stoppt mit dem Audio. Beim Stopp geht ILW `STOP` raus.
 
-**Warum ILW-UDP und nicht Ether Dream:** Ether Dream läuft über TCP mit Antwort pro Datenpaket. Das ILDAWave braucht dafür rund 30 ms pro Paket, Clients wie Modulaser halten nur 1.799 Punkte vor, also flackert und stockt es. ILW-UDP wird vom Sender getaktet. Gemessen direkt per UDP (Node, ohne Gateway): 6 s bei 30 kpps, 182.100 Punkte gesendet und angekommen, 0 Unterläufe, 0 verworfen.
+**Warum ILW und nicht Ether Dream:** Ether Dream läuft über TCP mit einer Antwort pro Datenpaket. Das ILDAWave braucht dafür rund 30 ms pro Paket, und Clients wie Modulaser halten nur 1.799 Punkte vor. Also flackert und stockt es. ILW wird vom Sender getaktet.
 
 **Anzeigemodi** (Auswahl „Modus“): Oszilloskop XY (links = X, rechts = Y), Spektrum als Linie oder Kreis (32 Bänder von 40 Hz bis 16 kHz, logarithmisch relativ zum lautesten Band, schnell), Puls-Hexagon (Größe = Licht-Output, also synchron zu den LEDs) und Lissajous (Größe und Tempo folgen dem Licht-Output, ein Lichtblitz wechselt die Figur, sonst alle 8 s). Ohne laufende Licht-Berechnung folgen beide dem Bass-Schlag. „Intensität“ steuert, wie heftig die Musik die Formen bewegt. Jede Form ist eine geschlossene Bahn mit etwa 40 Bildern pro Sekunde. Zwischen zwei Bildern gibt es nur ein kurzes Gleiten am Übergang, keine Glättung. **Farbquelle:** feste Farbe, Regenbogen oder „wie die LEDs“: Der Laser bekommt dann genau die Farbe und Helligkeit, die gerade an die Art-Net-Knoten geht.
 

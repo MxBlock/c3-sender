@@ -1,14 +1,13 @@
 // Laser out (web/js/laser.js): resampling, ILW packet layout, blanking.
 //   node tests/laser.test.mjs
 import assert from "node:assert/strict";
-import { LaserOut, pointsPacket, configPacket, controlPacket, parseIp, ILW } from "../web/js/laser.js";
-import { udpPacket, cobsEncode } from "../web/js/gateway.js";
+import { LaserOut, pointsPacket, configPacket, controlPacket, ILW } from "../web/js/laser.js";
 
 const mem = { data: {}, get(k, f) { return k in this.data ? this.data[k] : f; }, set(k, v) { this.data[k] = v; } };
 
 function capture(cfg = {}) {
   const sent = [];
-  const laser = new LaserOut({ send: (ip, port, p) => { sent.push({ ip, port, p }); return true; }, storage: mem });
+  const laser = new LaserOut({ send: (p) => { sent.push({ p }); return true; }, storage: mem });
   Object.assign(laser.cfg, { leadMs: 0, auto: false, ...cfg });
   return { laser, sent };
 }
@@ -23,21 +22,10 @@ const pt = (p, i) => {
 // Packet layouts
 assert.deepEqual([...configPacket(30000)], [0x49, 1, 1, 5, 3, 300 & 255, 300 >> 8]);
 assert.deepEqual([...controlPacket(0)], [0x49, 3, 0]);
-assert.deepEqual(parseIp("192.168.168.53"), [192, 168, 168, 53]);
-assert.equal(parseIp("1.2.3"), null);
-assert.equal(parseIp("1.2.3.256"), null);
 {
   const p = pointsPacket(Int16Array.of(-32768, 32767), Uint8Array.of(1, 2, 3), 1);
   assert.deepEqual([...p], [0x49, 2, 1, 0x00, 0x80, 0xff, 0x7f, 1, 2, 3]);
   assert.throws(() => pointsPacket(new Int16Array(512), new Uint8Array(768), 256));
-}
-// Gateway frame: no zero byte before the delimiter, body = ip port payload
-{
-  const f = udpPacket([10, 0, 0, 2], 45457, Uint8Array.of(0x49, 3, 0));
-  assert.equal(f[f.length - 1], 0);
-  assert.equal(f.subarray(0, -1).indexOf(0), -1);
-  assert.ok(f.length >= 1 + 6 + 3 + 1);
-  assert.ok(cobsEncode);
 }
 
 // Start sends CONFIG first; one second of 48 kHz audio gives `pps` points
@@ -45,7 +33,6 @@ assert.equal(parseIp("1.2.3.256"), null);
   const { laser, sent } = capture({ pps: 30000, ppp: 100 });
   laser.start();
   assert.equal(sent[0].p[1], ILW.CONFIG);
-  assert.equal(sent[0].port, 45457);
   const sr = 48000, block = 240;
   for (let k = 0; k < sr / block; k++) {
     const l = new Float32Array(block), r = new Float32Array(block);
@@ -165,7 +152,7 @@ console.log("laser tests ok");
 {
   const led = { r: 1, g: 0.5, b: 0 };
   const sent = [];
-  const laser = new LaserOut({ send: (ip, port, p) => { sent.push({ ip, port, p }); return true; }, storage: mem, ledColor: () => led });
+  const laser = new LaserOut({ send: (p) => { sent.push({ p }); return true; }, storage: mem, ledColor: () => led });
   Object.assign(laser.cfg, { leadMs: 0, auto: false, mode: "xy", colorMode: "leds", bright: 1, ppp: 10, pps: 48000 });
   laser.start();
   laser.push(new Float32Array(40).fill(0.5), new Float32Array(40).fill(0.5), 48000);
@@ -178,7 +165,7 @@ console.log("laser tests ok");
 {
   const radius = (lightLevel) => {
     const sent = [];
-    const laser = new LaserOut({ send: (ip, port, p) => { sent.push({ ip, port, p }); return true; }, storage: mem,
+    const laser = new LaserOut({ send: (p) => { sent.push({ p }); return true; }, storage: mem,
       ledColor: () => ({ r: lightLevel, g: 0, b: 0 }), hasLight: () => true });
     Object.assign(laser.cfg, { leadMs: 0, auto: false, mode: "hex", colorMode: "fixed", size: 1, intensity: 0.5, pps: 30000, ppp: 200 });
     laser.start();
@@ -195,7 +182,7 @@ console.log("laser tests ok");
 {
   const led = { r: 0.1, g: 0, b: 0 };
   const sent = [];
-  const laser = new LaserOut({ send: (ip, port, p) => { sent.push({ ip, port, p }); return true; }, storage: mem, ledColor: () => led });
+  const laser = new LaserOut({ send: (p) => { sent.push({ p }); return true; }, storage: mem, ledColor: () => led });
   Object.assign(laser.cfg, { leadMs: 0, auto: false, mode: "xy", colorMode: "leds", bright: 1, minBright: 0.4, color: "#00ff00", ppp: 10, pps: 48000 });
   laser.start();
   laser.push(new Float32Array(40).fill(0.5), new Float32Array(40).fill(0.5), 48000);

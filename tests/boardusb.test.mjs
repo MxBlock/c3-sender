@@ -74,8 +74,8 @@ function fakeBoard({ answers = true, slowMs = 0 } = {}) {
   assert.ok(boardPorts.has(port));
   assert.deepEqual(states, [true]);
 
-  const laser = new LaserOut({ storage: { get: (k, f) => f, set() {} }, send: (ip, p, payload) => link.connected && link.send(payload) });
-  Object.assign(laser.cfg, { link: "usb", ip: "", pps: 20000, size: 0.5 });
+  const laser = new LaserOut({ storage: { get: (k, f) => f, set() {} }, send: (payload) => link.connected && link.send(payload) });
+  Object.assign(laser.cfg, { pps: 20000, size: 0.5 });
   laser.start();
   const sr = 48000, block = 480, t0 = Date.now();
   for (let n = 0; n < sr * 1.3; n += block) {
