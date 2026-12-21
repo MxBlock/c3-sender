@@ -136,7 +136,7 @@ console.log("laser tests ok");
   assert.equal(mags.indexOf(Math.max(...mags.slice(0, 32))), 5);
 
   for (const [mode] of LASER_MODES.filter(([m]) => m !== "xy")) {
-    const { laser, sent } = capture({ pps: 30000, ppp: 200, size: 0.6, mode, rainbow: mode === "star" });
+    const { laser, sent } = capture({ pps: 30000, ppp: 200, size: 0.6, mode, colorMode: mode === "hex" ? "rainbow" : "fixed" });
     laser.start();
     const sr = 48000, block = 128;
     for (let n = 0; n < sr; n += block) {
@@ -159,4 +159,17 @@ console.log("laser tests ok");
     assert.ok(all.every((q) => Math.abs(q.x) <= 0.6 * 32767 + 1 && Math.abs(q.y) <= 0.6 * 32767 + 1), `${mode}: inside size`);
     console.log(`  ${mode}: max step ${maxStep.toFixed(0)}`);
   }
+}
+
+// Colour "wie die LEDs": the laser takes the current LED colour times brightness
+{
+  const led = { r: 1, g: 0.5, b: 0 };
+  const sent = [];
+  const laser = new LaserOut({ send: (ip, port, p) => { sent.push({ ip, port, p }); return true; }, storage: mem, ledColor: () => led });
+  Object.assign(laser.cfg, { leadMs: 0, auto: false, mode: "xy", colorMode: "leds", bright: 1, ppp: 10, pps: 48000 });
+  laser.start();
+  laser.push(new Float32Array(40).fill(0.5), new Float32Array(40).fill(0.5), 48000);
+  laser.flush();
+  const q = pt(points(sent).at(-1).p, 9);
+  assert.deepEqual([q.r, q.g, q.b], [255, 128, 0]);
 }

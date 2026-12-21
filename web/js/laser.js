@@ -21,7 +21,7 @@ import { ShapeEngine, hsvRgb } from "./laser-shapes.js";
 
 export const MAX_PPP = 200;
 const FRAME_FPS = 40;        // shape modes: frames per second
-const SEAM_GLIDE = 0.15;     // part of a frame used to glide from the end of the last one
+const SEAM_GLIDE = 0.05;     // part of a frame used to glide from the end of the last one
 const DARK_MOVE_PTS = 12;
 
 export const ILW = {
@@ -38,7 +38,7 @@ const POINT_BYTES = 7;
 export const LASER_DEFAULTS = {
   enabled: false,
   mode: "xy",        // display mode, see LASER_MODES in laser-shapes.js
-  rainbow: false,    // colour cycles through the hues instead of `color`
+  colorMode: "fixed", // fixed (`color`) | rainbow | leds (the colour the LED devices get right now)
   ip: "192.168.168.53",
   port: ILW.PORT,
   pps: 30000,
@@ -100,10 +100,14 @@ const clamp16 = (v) => (v > 32767 ? 32767 : v < -32768 ? -32768 : Math.round(v))
 
 export class LaserOut {
   // send(ip4, port, payload: Uint8Array) -> bool   (false: not sent)
-  constructor({ send, storage = store }) {
+  // ledColor: () => ({ r, g, b }) 0..1, the colour going to the LEDs right now
+  constructor({ send, storage = store, ledColor = null }) {
+    this.ledColor = ledColor;
     this.sendUdp = send;
     this.storage = storage;
     this.cfg = { ...LASER_DEFAULTS, ...storage.get("laser", {}) };
+    if (this.cfg.rainbow) this.cfg.colorMode = "rainbow";   // older setting
+    delete this.cfg.rainbow;
     this.running = false;
     this.resetStream();
     this.stats = { points: 0, packets: 0, failed: 0, blanked: 0 };
@@ -268,7 +272,7 @@ export class LaserOut {
     this.xy[2 * i] = x;
     this.xy[2 * i + 1] = y;
     if (lit) {
-      const [cr, cg, cb] = this.cfg.rainbow ? hsvRgb(this.hue, 1, Math.max(0, Math.min(1, this.cfg.bright))) : this.rgbCache();
+      const [cr, cg, cb] = this.pointColor();
       this.rgb[3 * i] = cr; this.rgb[3 * i + 1] = cg; this.rgb[3 * i + 2] = cb;
     } else {
       this.rgb[3 * i] = 0; this.rgb[3 * i + 1] = 0; this.rgb[3 * i + 2] = 0;
@@ -276,6 +280,16 @@ export class LaserOut {
     }
     this.lastX = x; this.lastY = y;
     if (++this.n >= Math.max(1, Math.min(MAX_PPP, this.cfg.ppp | 0))) this.flush();
+  }
+
+  pointColor() {
+    const c = this.cfg, k = Math.max(0, Math.min(1, c.bright));
+    if (c.colorMode === "rainbow") return hsvRgb(this.hue, 1, k);
+    if (c.colorMode === "leds" && this.ledColor) {
+      const l = this.ledColor();
+      return [Math.round(255 * k * l.r), Math.round(255 * k * l.g), Math.round(255 * k * l.b)];
+    }
+    return this.rgbCache();
   }
 
   rgbCache() {

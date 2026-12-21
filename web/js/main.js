@@ -43,6 +43,7 @@ const devices = new Devices($("devices"), gateway);
 const serialRgb = new SerialRgb({ onState: onSerialState });
 // Laser: stereo audio as XY points, ILW-UDP through the gateway (firmware v13+).
 const laser = new LaserOut({
+  ledColor: () => light,
   send: (ip, port, payload) => gateway.connected && gateway.sendStream(udpPacket(ip, port, payload)),
 });
 const LASER_MIN_FW = 13;
@@ -943,7 +944,10 @@ function initLaserUi() {
   $("laser-leadMs").value = c.leadMs;
   $("laser-color").value = c.color;
   for (const k of nums) $("laser-" + k).value = c[k];
-  for (const k of ["swap", "invX", "invY", "auto", "rainbow"]) $("laser-" + k).checked = c[k];
+  for (const k of ["swap", "invX", "invY", "auto"]) $("laser-" + k).checked = c[k];
+  if (!LASER_MODES.some(([m]) => m === c.mode)) laser.set("mode", "xy");   // mode from an older version
+  $("laser-colorMode").value = c.colorMode;
+  $("laser-colorMode").addEventListener("change", (e) => laser.set("colorMode", e.target.value));
   for (const [v, label] of LASER_MODES) $("laser-mode").append(new Option(label, v));
   $("laser-mode").value = c.mode;
   $("laser-mode").addEventListener("change", (e) => laser.set("mode", e.target.value));
@@ -977,7 +981,7 @@ function initLaserUi() {
   });
   $("laser-color").addEventListener("input", (e) => laser.set("color", e.target.value));
   for (const k of nums) $("laser-" + k).addEventListener("input", (e) => laser.set(k, +e.target.value));
-  for (const k of ["swap", "invX", "invY", "auto", "rainbow"]) $("laser-" + k).addEventListener("change", (e) => laser.set(k, e.target.checked));
+  for (const k of ["swap", "invX", "invY", "auto"]) $("laser-" + k).addEventListener("change", (e) => laser.set(k, e.target.checked));
 
   setInterval(() => {
     if (!laser.running) return;

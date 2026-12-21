@@ -5,13 +5,10 @@
 
 export const LASER_MODES = [
   ["xy", "Oszilloskop XY (L = X, R = Y)"],
-  ["wave", "Wellenform (Linie)"],
-  ["waveCircle", "Wellenform als Kreis"],
   ["specLine", "Spektrum als Linie"],
   ["specCircle", "Spektrum als Kreis"],
-  ["star", "Puls-Stern (Bass)"],
+  ["hex", "Puls-Hexagon (Bass)"],
   ["lissajous", "Lissajous (tanzt zur Musik)"],
-  ["spiral", "Spirale (Pegel)"],
 ];
 
 const FFT_N = 1024;
@@ -94,18 +91,8 @@ export class ShapeEngine {
     this.level = 0;
     this.env = 0;
     this.refDb = -30;                     // loudest band, falls slowly: spectrum is relative to it
-    this.smooth = new Map();              // per mode: modulation values of the last frame
   }
 
-  // Low-pass from frame to frame (alpha 1 = no smoothing): the structure stays
-  // readable instead of flickering with every beat.
-  smoothed(key, arr, alpha = 0.35) {
-    const prev = this.smooth.get(key);
-    if (prev && prev.length === arr.length) {
-      for (let i = 0; i < arr.length; i++) arr[i] = prev[i] += (arr[i] - prev[i]) * alpha;
-    } else this.smooth.set(key, Float32Array.from(arr));
-    return arr;
-  }
 
   feed(l, r, sampleRate) {
     this.sampleRate = sampleRate;
@@ -149,19 +136,22 @@ export class ShapeEngine {
       dbs[b] = 20 * Math.log10(m / (FFT_N / 4) + 1e-9);
       if (dbs[b] > loudest) loudest = dbs[b];
     }
-    // reference = loudest band, follows a rise at once, falls 6 dB/s
-    this.refDb = Math.max(loudest, this.refDb - 6 * dt, -70);
+    // reference = loudest band: follows a rise at once, falls 10 dB/s
+    this.refDb = Math.max(loudest, this.refDb - 10 * dt, -70);
     for (let b = 0; b < nb; b++) {
-      // 48 dB below the loudest band = 0, the loudest = 1 (already logarithmic)
-      const v = Math.max(0, Math.min(1, (dbs[b] - this.refDb + 48) / 48));
+      // 42 dB below the loudest band = 0, the loudest = 1 (logarithmic)
+      const v = Math.max(0, Math.min(1, (dbs[b] - this.refDb + 42) / 42));
       const cur = this.bands[b];
-      // moderate attack, slower fall: looks like a VU meter
-      this.bands[b] = v > cur ? cur + (v - cur) * 0.4 : cur + (v - cur) * Math.min(1, dt * 4);
-      if (b < 4) bass += this.bands[b] / 4;
+      // near-instant rise, quick fall (~60 ms): lively, not smeared
+      this.bands[b] = v > cur ? v : cur + (v - cur) * Math.min(1, dt * 16);
+      if (b < 4) bass += v / 4;
     }
-    // bass as punch: how far above its own slow average
-    this.bassAvg = (this.bassAvg ?? bass) + (bass - (this.bassAvg ?? bass)) * Math.min(1, dt * 1.5);
-    this.bass = Math.max(0, Math.min(1, (bass - this.bassAvg) * 3 + 0.3 * bass));
+    // Bass punch: how far the bass is above its own slow average. Jumps up
+    // on a kick, falls back within ~150 ms.
+    this.bassAvg = (this.bassAvg ?? bass) + (bass - (this.bassAvg ?? bass)) * Math.min(1, dt * 2);
+    const punch = Math.max(0, Math.min(1, (bass - this.bassAvg) * 6));
+    this.pulse = punch > (this.pulse ?? 0) ? punch : (this.pulse ?? 0) * Math.exp(-dt * 7);
+    this.bass = bass;
   }
 
   // One frame of n points (unit coordinates) for `mode`; dt = frame length in s.
@@ -171,51 +161,13 @@ export class ShapeEngine {
     this.analyse(dt);
     const norm = 1 / Math.max(this.env, 0.02);
     const t = this.time;
-    let vx, vy, closed = true;
+    let vx, vy;
 
     switch (mode) {
-      case "wave": {
-        // rising zero crossing as trigger, so the picture stands still
-        const w = this.recent(2048);
-        let start = 0;
-        for (let i = 1023; i > 1; i--) if (w[i - 1] < 0 && w[i] >= 0) { start = i; break; }
-        const K = 128, span = 1024;
-        const ax = new Float32Array(K), ay = new Float32Array(K);
-        for (let k = 0; k < K; k++) {
-          ax[k] = -1 + 2 * k / (K - 1);
-          // average over the samples behind each vertex: a low-pass, so high
-          // tones do not turn into full-height zigzags the scanners cannot draw
-          const i0 = start + Math.floor(k * span / K), step = span / K;
-          let sum = 0;
-          for (let i = 0; i < step; i++) sum += w[Math.min(2047, i0 + i)];
-          ay[k] = 0.9 * I * comp(norm * sum / step);
-        }
-        this.smoothed("wave", ay, 0.5);
-        [vx, vy] = pingPong(ax, ay);
-        break;
-      }
-      case "waveCircle": {
-        const K = 160, w = this.recent(1024);
-        vx = new Float32Array(K); vy = new Float32Array(K);
-        this.rot += dt * 0.3;
-        const rad = new Float32Array(K);
-        for (let k = 0; k < K; k++) {
-          // fade towards the seam so the circle closes without a step
-          const edge = Math.min(1, Math.min(k, K - k) / 12);
-          rad[k] = 0.4 * I * edge * comp(norm * w[Math.floor(k * 1024 / K)]);
-        }
-        this.smoothed("waveCircle", rad, 0.5);
-        for (let k = 0; k < K; k++) {
-          const r = 0.58 + rad[k];
-          const a = this.rot + 2 * Math.PI * k / K;
-          vx[k] = r * Math.cos(a); vy[k] = r * Math.sin(a);
-        }
-        break;
-      }
       case "specLine": {
         const nb = this.bands.length;
         const ax = new Float32Array(nb), ay = new Float32Array(nb);
-        for (let b = 0; b < nb; b++) { ax[b] = -1 + 2 * b / (nb - 1); ay[b] = -0.9 + 1.8 * I * this.bands[b]; }
+        for (let b = 0; b < nb; b++) { ax[b] = -1 + 2 * b / (nb - 1); ay[b] = -0.9 + 1.8 * (0.3 + 0.7 * I) * this.bands[b]; }
         [vx, vy] = pingPong(ax, ay);
         break;
       }
@@ -223,36 +175,38 @@ export class ShapeEngine {
         // bands around the circle, mirrored so low meets low at the seam
         const nb = this.bands.length, K = 2 * nb;
         vx = new Float32Array(K); vy = new Float32Array(K);
-        this.rot += dt * (0.2 + 0.8 * I * this.bass);
+        this.rot += dt * (0.3 + 3 * I * this.pulse);
         for (let k = 0; k < K; k++) {
           const b = k < nb ? k : K - 1 - k;
-          const r = 0.45 + 0.5 * I * this.bands[b];
+          const r = 0.35 + 0.62 * (0.3 + 0.7 * I) * this.bands[b];
           const a = this.rot + 2 * Math.PI * (k + 0.5) / K;
           vx[k] = r * Math.cos(a); vy[k] = r * Math.sin(a);
         }
         break;
       }
-      case "star": {
-        const P = 5, K = 2 * P;
+      case "hex": {
+        // hexagon that only pulses with the kick: small at rest, full on a hit
+        const K = 6;
+        const rest = 0.45 - 0.3 * I;                      // more intensity = smaller at rest
+        const r = rest + (1 - rest) * Math.min(1, this.pulse * (0.6 + 0.8 * I));
         vx = new Float32Array(K); vy = new Float32Array(K);
-        this.rot += dt * (0.4 + 2 * I * this.bass);
-        this.starR = (this.starR ?? 0) + (this.bass - (this.starR ?? 0)) * 0.4;
-        const outer = 0.5 + 0.47 * I * comp(this.starR);
         for (let k = 0; k < K; k++) {
-          const r = k & 1 ? outer * 0.42 : outer;
-          const a = this.rot + Math.PI * k / P;
+          const a = Math.PI / 2 + 2 * Math.PI * k / K;
           vx[k] = r * Math.cos(a); vy[k] = r * Math.sin(a);
         }
         break;
       }
       case "lissajous": {
-        const ratios = [[1, 2], [2, 3], [3, 4], [3, 5], [5, 4]];
-        const [fa, fb] = ratios[Math.floor(t / 8) % ratios.length];
+        const ratios = [[1, 2], [2, 3], [3, 4], [3, 5], [5, 4], [1, 3], [4, 5]];
+        // new figure every 8 s, or on a hard kick (at most every 1.5 s)
+        this.lisIdx ??= 0; this.lisAt ??= 0;
+        if (t - this.lisAt > 8 || (this.pulse > 0.85 && t - this.lisAt > 1.5)) { this.lisIdx++; this.lisAt = t; }
+        const [fa, fb] = ratios[this.lisIdx % ratios.length];
         const K = 240;
-        this.lisPh = (this.lisPh ?? 0) + dt * (0.3 + 1.2 * I * this.bass);
+        this.lisPh = (this.lisPh ?? 0) + dt * (0.5 + 8 * I * this.pulse + 1.5 * I * this.bass);
         const ph = this.lisPh;
-        this.lisS = (this.lisS ?? 0) + (comp(this.level * norm) - (this.lisS ?? 0)) * 0.2;
-        const s = 0.45 + 0.5 * I * this.lisS;
+        const lv = comp(this.level * norm);
+        const s = Math.min(1, (0.2 + 0.8 * lv) * (0.5 + 0.5 * I) + 0.35 * I * this.pulse);
         vx = new Float32Array(K); vy = new Float32Array(K);
         for (let k = 0; k < K; k++) {
           const u = 2 * Math.PI * k / K;
@@ -260,24 +214,10 @@ export class ShapeEngine {
         }
         break;
       }
-      case "spiral": {
-        // spiral out and back in, turns and width follow the level
-        const K = 200, turns = 3;
-        this.spS = (this.spS ?? 0) + (comp(this.level * norm) - (this.spS ?? 0)) * 0.2;
-        const a0 = 0.15, a1 = 0.45 + 0.5 * I * this.spS;
-        this.rot += dt * (0.4 + 1.5 * I * this.bass);
-        const ax = new Float32Array(K), ay = new Float32Array(K);
-        for (let k = 0; k < K; k++) {
-          const f = k / (K - 1), r = a0 + (a1 - a0) * f, a = this.rot + 2 * Math.PI * turns * f;
-          ax[k] = r * Math.cos(a); ay[k] = r * Math.sin(a);
-        }
-        [vx, vy] = pingPong(ax, ay);
-        break;
-      }
       default:
         vx = Float32Array.of(0); vy = Float32Array.of(0);
     }
-    return resample(vx, vy, closed, n, out);
+    return resample(vx, vy, true, n, out);
   }
 }
 
