@@ -17,6 +17,8 @@
 
 import { store } from "./store.js";
 
+export const MAX_PPP = 200;
+
 export const ILW = {
   MAGIC: 0x49,
   CONFIG: 1, POINTS: 2, CONTROL: 3,
@@ -33,7 +35,8 @@ export const LASER_DEFAULTS = {
   ip: "192.168.168.53",
   port: ILW.PORT,
   pps: 30000,
-  ppp: 128,          // points per packet (one UDP datagram)
+  ppp: 200,          // points per packet: one UDP datagram, must stay under the
+                     // 1500-byte WLAN MTU (7 B/point -> <= 209), the DAC drops fragments
   size: 0.5,         // 0..1 of the full DAC range
   gain: 1,           // input gain before size
   offX: 0, offY: 0,  // -1..1 of the full range
@@ -189,7 +192,7 @@ export class LaserOut {
       this.stats.blanked++;
     }
     this.lastX = x; this.lastY = y;
-    if (++this.n >= Math.max(1, Math.min(255, this.cfg.ppp | 0))) this.flush();
+    if (++this.n >= Math.max(1, Math.min(MAX_PPP, this.cfg.ppp | 0))) this.flush();
   }
 
   rgbCache() {

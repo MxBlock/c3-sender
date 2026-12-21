@@ -100,6 +100,7 @@ assert.equal(parseIp("1.2.3.256"), null);
 // Lead-in: blanked centre points before the audio
 {
   const { laser, sent } = capture({ pps: 30000, leadMs: 60, ppp: 255 });
+  assert.ok(points(sent).every((s) => s.p[2] <= 200), "packets capped at 200 points (MTU)");
   laser.start();
   assert.equal(count(sent), 1800);
   assert.ok(points(sent).every((s) => pt(s.p, 0).g === 0));
