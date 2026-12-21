@@ -68,7 +68,7 @@
 #endif
 
 // ================= config =================
-#define FW_VERSION 13                   // bump on every release: the web app offers the update when it sees an older one
+#define FW_VERSION 14                   // bump on every release: the web app offers the update when it sees an older one
 #if CONFIG_IDF_TARGET_ESP32S3
 #define BOARD "t-dongle-s3"
 #define HAS_BOARD_UI 1
@@ -117,7 +117,7 @@ int      lastErrno = 0;
 uint8_t  nNodes = 0;
 volatile uint32_t pollAtMs = 0;        // != 0: poll at this time (a station just got its IP)
 
-struct Stats { uint32_t in, out, err, bad, noNode, loopUs, udpIn, udpErr; };
+struct Stats { uint32_t in, out, err, bad, noNode, loopUs, udpIn, udpErr, retry; };
 Stats    st = {};
 uint32_t lastStatsMs = 0, lastPollMs = 0, lastInMs = 0;
 
@@ -179,6 +179,21 @@ IPAddress subnetBroadcast() {
   return WiFi.broadcastIP();
 }
 
+// One datagram. errno 12 (ENOMEM) means the WLAN TX buffers are full for a
+// moment (several nodes + the laser stream): wait 1 ms and try again instead
+// of dropping the packet.
+bool udpSend(IPAddress ip, uint16_t port, const uint8_t* data, size_t len) {
+  for (int attempt = 0; attempt < 3; attempt++) {
+    udp.beginPacket(ip, port);
+    udp.write(data, len);
+    if (udp.endPacket()) { if (attempt) st.retry++; return true; }
+    lastErrno = errno;
+    if (errno != ENOMEM) return false;
+    delay(1);
+  }
+  return false;
+}
+
 void sendArtDmxTo(IPAddress ip, uint16_t universe, const uint8_t* data, uint16_t n) {
   if (n > 512) n = 512;
   uint16_t len = n + (n & 1);                    // Art-Net wants an even length, >= 2
@@ -192,9 +207,7 @@ void sendArtDmxTo(IPAddress ip, uint16_t universe, const uint8_t* data, uint16_t
   pkt[16] = len >> 8; pkt[17] = len & 0xFF;
   memcpy(pkt + 18, data, n);
   if (len > n) pkt[18 + n] = 0;
-  udp.beginPacket(ip, ARTNET_PORT);
-  udp.write(pkt, 18 + len);
-  if (udp.endPacket()) st.out++; else { st.err++; lastErrno = errno; } // errno 12: TX/ARP queue full, target unreachable
+  if (udpSend(ip, ARTNET_PORT, pkt, 18 + len)) st.out++; else st.err++; // errno 12: TX queue full (after retries)
 }
 
 void sendArtDmx(const uint8_t* ip4, uint16_t universe, const uint8_t* data, uint16_t n) {
@@ -422,9 +435,7 @@ void applyWifi(const uint8_t* b, int n) {
 void sendUdpRaw(const uint8_t* b, int n) {
   if (n < 7) { st.bad++; return; }
   st.udpIn++; lastInMs = millis();
-  udp.beginPacket(IPAddress(b[0], b[1], b[2], b[3]), b[4] | (b[5] << 8));
-  udp.write(b + 6, n - 6);
-  if (!udp.endPacket()) { st.udpErr++; lastErrno = errno; }
+  if (!udpSend(IPAddress(b[0], b[1], b[2], b[3]), b[4] | (b[5] << 8), b + 6, n - 6)) st.udpErr++;
 }
 
 void handleFrame(uint8_t* buf, int len) {
@@ -559,9 +570,9 @@ void loop() {
     int k = 0;
     for (uint8_t i = 0; i < nStations; i++)
       k += snprintf(ips + k, sizeof ips - k, "%s%s", i ? "," : "", IPAddress(stations[i]).toString().c_str());
-    snprintf(b, sizeof b, "{\"t\":\"gw\",\"in\":%u,\"out\":%u,\"err\":%u,\"bad\":%u,\"nonode\":%u,\"nodes\":%u,\"loop\":%u,\"sta\":%d,\"rssi\":%d,\"heap\":%u,\"udp\":%u,\"udperr\":%u,\"ips\":\"%s\"}",
+    snprintf(b, sizeof b, "{\"t\":\"gw\",\"in\":%u,\"out\":%u,\"err\":%u,\"bad\":%u,\"nonode\":%u,\"nodes\":%u,\"loop\":%u,\"sta\":%d,\"rssi\":%d,\"heap\":%u,\"udp\":%u,\"udperr\":%u,\"retry\":%u,\"ips\":\"%s\"}",
       (unsigned)st.in, (unsigned)st.out, (unsigned)st.err, (unsigned)st.bad, (unsigned)st.noNode, (unsigned)nNodes, (unsigned)st.loopUs,
-      sta, apMode ? 0 : (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), (unsigned)st.udpIn, (unsigned)st.udpErr, ips);
+      sta, apMode ? 0 : (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), (unsigned)st.udpIn, (unsigned)st.udpErr, (unsigned)st.retry, ips);
     sendLine(b);
 #ifdef HAS_BOARD_UI
     publishStatus(sta);

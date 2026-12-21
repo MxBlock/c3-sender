@@ -190,3 +190,19 @@ console.log("laser tests ok");
   const dark = radius(0), full = radius(1);
   assert.ok(Math.abs(dark - 0.3) < 0.02 && full > 0.98, `hex radius dark ${dark.toFixed(2)} full ${full.toFixed(2)}`);
 }
+
+// Minimum brightness for colour "wie die LEDs"
+{
+  const led = { r: 0.1, g: 0, b: 0 };
+  const sent = [];
+  const laser = new LaserOut({ send: (ip, port, p) => { sent.push({ ip, port, p }); return true; }, storage: mem, ledColor: () => led });
+  Object.assign(laser.cfg, { leadMs: 0, auto: false, mode: "xy", colorMode: "leds", bright: 1, minBright: 0.4, color: "#00ff00", ppp: 10, pps: 48000 });
+  laser.start();
+  laser.push(new Float32Array(40).fill(0.5), new Float32Array(40).fill(0.5), 48000);
+  laser.flush();
+  assert.deepEqual(Object.values(pt(points(sent).at(-1).p, 9)).slice(2), [102, 0, 0], "dim red lifted to 40 %");
+  led.r = 0;
+  laser.push(new Float32Array(40).fill(0.5), new Float32Array(40).fill(0.5), 48000);
+  laser.flush();
+  assert.deepEqual(Object.values(pt(points(sent).at(-1).p, 9)).slice(2), [0, 102, 0], "black LEDs: fixed colour at 40 %");
+}

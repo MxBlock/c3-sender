@@ -70,7 +70,13 @@ engine.onOutput = (r, g, b) => {
   const tinted = screenColor.apply(r, g, b);   // "Farbe vom Bildschirm": hue from the screen, brightness from the calc
   if (tinted) [r, g, b] = tinted;
   light.r = r; light.g = g; light.b = b;
-  if (testTimer === null) pushAll(Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), 0);
+  if (testTimer !== null) return;
+  const R = Math.round(r * 255), G = Math.round(g * 255), B = Math.round(b * 255);
+  // The laser is later than the LEDs (lead-in + DAC buffers): optionally hold
+  // the LEDs back by the same amount. setTimeout keeps the order.
+  const delay = laser.running ? laser.cfg.ledDelayMs | 0 : 0;
+  if (delay > 0) setTimeout(() => { if (testTimer === null) pushAll(R, G, B, 0); }, delay);
+  else pushAll(R, G, B, 0);
 };
 
 const setStatus = (el, text, isError = false) => {
@@ -652,7 +658,7 @@ function onGatewayMessage(msg) {
     case "gw": {
       const s = gateway.stats;
       $("gw-live").textContent = `Gateway: ${msg.in} Pakete/s von USB, ${msg.out} Art-Net/s gesendet` +
-        (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.udp != null ? `, ${msg.udp} Laser-UDP/s` + (msg.udperr ? ` (${msg.udperr} Fehler)` : "") : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
+        (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.udp != null ? `, ${msg.udp} Laser-UDP/s` + (msg.udperr ? ` (${msg.udperr} Fehler)` : "") : "") + (msg.retry ? `, ${msg.retry} nachgesendet (WLAN-Puffer voll)` : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
         (msg.nonode ? `, ${msg.nonode} per Broadcast (noch kein Knoten gefunden)` : "") +
         (msg.nodes != null ? `, ${msg.nodes} Knoten` : "") +
         `, ${msg.sta} WLAN-Client(s)` + (msg.ips ? ` (${msg.ips})` : "") + `, längste Loop ${msg.loop} µs` + (msg.rssi ? `, RSSI ${msg.rssi} dBm` : "");
@@ -937,12 +943,18 @@ function startLaser() {
 
 function initLaserUi() {
   const c = laser.cfg;
-  const nums = ["size", "gain", "intensity", "offX", "offY", "bright", "blank"];
+  const nums = ["size", "gain", "intensity", "offX", "offY", "bright", "blank", "minBright"];
   $("laser-enabled").checked = c.enabled;
   $("laser-ip").value = c.ip;
   $("laser-pps").value = c.pps;
   $("laser-holdMs").value = c.holdMs;
   $("laser-leadMs").value = c.leadMs;
+  $("laser-ledDelayMs").value = c.ledDelayMs;
+  $("laser-ledDelayMs").addEventListener("change", (e) => {
+    const v = Math.max(0, Math.min(500, Math.round(+e.target.value) || 0));
+    e.target.value = v;
+    laser.set("ledDelayMs", v);
+  });
   $("laser-color").value = c.color;
   for (const k of nums) $("laser-" + k).value = c[k];
   for (const k of ["swap", "invX", "invY", "auto"]) $("laser-" + k).checked = c[k];

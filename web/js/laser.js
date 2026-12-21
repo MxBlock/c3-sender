@@ -38,6 +38,8 @@ const POINT_BYTES = 7;
 export const LASER_DEFAULTS = {
   enabled: false,
   mode: "xy",        // display mode, see LASER_MODES in laser-shapes.js
+  minBright: 0.15,   // colour "wie die LEDs": the laser never gets darker than this (0..1)
+  ledDelayMs: 0,     // the LEDs are delayed by this much, to meet the laser (its buffers are slower)
   colorMode: "fixed", // fixed (`color`) | rainbow | leds (the colour the LED devices get right now)
   ip: "192.168.168.53",
   port: ILW.PORT,
@@ -292,7 +294,11 @@ export class LaserOut {
     if (c.colorMode === "rainbow") return hsvRgb(this.hue, 1, k);
     if (c.colorMode === "leds" && this.ledColor) {
       const l = this.ledColor();
-      return [Math.round(255 * k * l.r), Math.round(255 * k * l.g), Math.round(255 * k * l.b)];
+      const m = Math.max(l.r, l.g, l.b), floor = Math.max(0, Math.min(1, c.minBright ?? 0));
+      if (m >= floor && m > 0) return [Math.round(255 * k * l.r), Math.round(255 * k * l.g), Math.round(255 * k * l.b)];
+      // below the minimum: same hue, lifted to the minimum (no hue when black: the fixed colour)
+      const [hr, hg, hb] = m > 0.001 ? [l.r / m, l.g / m, l.b / m] : hexRgb(c.color).map((v) => v / 255);
+      return [Math.round(255 * k * floor * hr), Math.round(255 * k * floor * hg), Math.round(255 * k * floor * hb)];
     }
     return this.rgbCache();
   }

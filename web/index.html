@@ -175,6 +175,8 @@
       <label class="field"><input type="checkbox" id="laser-invX"> X spiegeln</label>
       <label class="field"><input type="checkbox" id="laser-invY"> Y spiegeln</label>
       <label class="field">Farbe <input id="laser-color" type="color"></label>
+      <label class="field" title="Bei Farbquelle &bdquo;wie die LEDs&ldquo;: so hell bleibt der Laser mindestens">Mindesthelligkeit <input id="laser-minBright" type="range" min="0" max="1" step="0.01"></label>
+      <label class="field" title="Verzögert die LEDs, damit sie mit dem Laser zusammenpassen (der Laser ist durch seine Puffer etwa 80&ndash;90 ms später dran). Nur solange der Laser läuft.">LEDs verzögern ms <input id="laser-ledDelayMs" type="number" min="0" max="500" step="5" style="width:4em"></label>
       <label class="field">Farbquelle <select id="laser-colorMode"><option value="fixed">feste Farbe</option><option value="rainbow">Regenbogen</option><option value="leds">wie die LEDs (synchron)</option></select></label>
       <label class="field">Helligkeit <input id="laser-bright" type="range" min="0" max="1" step="0.01"></label>
       <label class="field">Dunkel unter <input id="laser-blank" type="range" min="0" max="0.2" step="0.005"></label>
