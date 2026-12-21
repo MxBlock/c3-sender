@@ -183,6 +183,17 @@
       <label class="field">nach ms <input id="laser-holdMs" type="number" min="10" max="2000" step="10" style="width:5em"></label>
       <label class="field">Vorlauf ms <input id="laser-leadMs" type="number" min="0" max="300" step="5" style="width:4em" title="Puffer im DAC: weniger = weniger Verzögerung, mehr = weniger Aussetzer. Gilt ab dem nächsten Start."></label>
     </div>
+    <div class="row">
+      <span class="field"><b>Farbkalibrierung</b></span>
+      <label class="field" title="Ab hier leuchtet Rot sichtbar: so weit unten anfangen">Schwelle R <input id="laser-thrR" type="range" min="0" max="0.6" step="0.01"></label>
+      <label class="field">G <input id="laser-thrG" type="range" min="0" max="0.6" step="0.01"></label>
+      <label class="field">B <input id="laser-thrB" type="range" min="0" max="0.6" step="0.01"></label>
+      <label class="field" title="Weißabgleich: die stärkste Farbe zurücknehmen">Pegel R <input id="laser-lvlR" type="range" min="0" max="1" step="0.01"></label>
+      <label class="field">G <input id="laser-lvlG" type="range" min="0" max="1" step="0.01"></label>
+      <label class="field">B <input id="laser-lvlB" type="range" min="0" max="1" step="0.01"></label>
+      <label class="field">Gamma <input id="laser-gamma" type="number" min="0.2" max="4" step="0.1" style="width:4em"></label>
+    </div>
+    <div class="hint"><b>Kalibrieren:</b> Farbquelle &bdquo;feste Farbe&ldquo; auf reines Rot, Helligkeit etwa 0,1. <b>Schwelle R</b> so weit hochziehen, bis Rot gerade sicher leuchtet. Dasselbe für Grün und Blau. Danach mit Weiß bei voller Helligkeit die <b>Pegel</b> so zurücknehmen, dass es weiß aussieht. Für dieselbe Helligkeitskurve wie bei den LEDs: dasselbe <b>Gamma</b> wie im LED-Gerät eintragen.</div>
     <div class="hint">Stereo als Bild wie am Oszilloskop: <b>links = X, rechts = Y</b>, umgerechnet auf die Punktrate. Läuft über das Gateway (Befehl <code>0x0B</code>, ab Firmware v13) als ILW-UDP an Port 45457 des DAC. Das Gateway muss den DAC erreichen: das Board per WLAN im Gateway-Netz (seine WLAN-IP, nicht die Ethernet-IP). <b>Auto-Pegel</b> zieht leise Musik auf die eingestellte Größe. <b>Vorlauf</b> ist der Puffer im DAC: weniger = weniger Verzögerung, mehr = weniger Aussetzer. Bei Stille (beide Kanäle unter &bdquo;Dunkel unter&ldquo;) geht der Strahl nach der eingestellten Zeit aus, damit kein Punkt stehen bleibt. Der DAC begrenzt die Punktrate zusätzlich auf sein gespeichertes Scanner-Limit. Startet und stoppt mit dem Audio.</div>
   </div>
 

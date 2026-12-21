@@ -206,3 +206,11 @@ console.log("laser tests ok");
   laser.flush();
   assert.deepEqual(Object.values(pt(points(sent).at(-1).p, 9)).slice(2), [0, 102, 0], "black LEDs: fixed colour at 40 %");
 }
+
+// Colour calibration: threshold lifts low values, 0 stays dark, level scales
+{
+  const { laser } = capture({ thrR: 0.2, thrG: 0, thrB: 0.5, lvlR: 1, lvlG: 0.5, lvlB: 1, gamma: 1 });
+  assert.deepEqual(laser.calibrated([0, 0, 0]), [0, 0, 0]);
+  assert.deepEqual(laser.calibrated([255, 255, 255]), [255, 128, 255]);
+  assert.deepEqual(laser.calibrated([1, 1, 1]), [Math.round(255 * (0.2 + 0.8 / 255)), Math.round(127.5 / 255), Math.round(255 * (0.5 + 0.5 / 255))]);
+}

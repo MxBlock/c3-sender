@@ -943,12 +943,18 @@ function startLaser() {
 
 function initLaserUi() {
   const c = laser.cfg;
-  const nums = ["size", "gain", "intensity", "offX", "offY", "bright", "blank", "minBright"];
+  const nums = ["size", "gain", "intensity", "offX", "offY", "bright", "blank", "minBright", "thrR", "thrG", "thrB", "lvlR", "lvlG", "lvlB"];
   $("laser-enabled").checked = c.enabled;
   $("laser-ip").value = c.ip;
   $("laser-pps").value = c.pps;
   $("laser-holdMs").value = c.holdMs;
   $("laser-leadMs").value = c.leadMs;
+  $("laser-gamma").value = c.gamma;
+  $("laser-gamma").addEventListener("change", (e) => {
+    const v = Math.max(0.2, Math.min(4, parseFloat(e.target.value) || 1));
+    e.target.value = v;
+    laser.set("gamma", v);
+  });
   $("laser-ledDelayMs").value = c.ledDelayMs;
   $("laser-ledDelayMs").addEventListener("change", (e) => {
     const v = Math.max(0, Math.min(500, Math.round(+e.target.value) || 0));

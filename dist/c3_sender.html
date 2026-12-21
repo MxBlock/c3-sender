@@ -315,6 +315,17 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
       <label class="field">nach ms <input id="laser-holdMs" type="number" min="10" max="2000" step="10" style="width:5em"></label>
       <label class="field">Vorlauf ms <input id="laser-leadMs" type="number" min="0" max="300" step="5" style="width:4em" title="Puffer im DAC: weniger = weniger Verzögerung, mehr = weniger Aussetzer. Gilt ab dem nächsten Start."></label>
     </div>
+    <div class="row">
+      <span class="field"><b>Farbkalibrierung</b></span>
+      <label class="field" title="Ab hier leuchtet Rot sichtbar: so weit unten anfangen">Schwelle R <input id="laser-thrR" type="range" min="0" max="0.6" step="0.01"></label>
+      <label class="field">G <input id="laser-thrG" type="range" min="0" max="0.6" step="0.01"></label>
+      <label class="field">B <input id="laser-thrB" type="range" min="0" max="0.6" step="0.01"></label>
+      <label class="field" title="Weißabgleich: die stärkste Farbe zurücknehmen">Pegel R <input id="laser-lvlR" type="range" min="0" max="1" step="0.01"></label>
+      <label class="field">G <input id="laser-lvlG" type="range" min="0" max="1" step="0.01"></label>
+      <label class="field">B <input id="laser-lvlB" type="range" min="0" max="1" step="0.01"></label>
+      <label class="field">Gamma <input id="laser-gamma" type="number" min="0.2" max="4" step="0.1" style="width:4em"></label>
+    </div>
+    <div class="hint"><b>Kalibrieren:</b> Farbquelle &bdquo;feste Farbe&ldquo; auf reines Rot, Helligkeit etwa 0,1. <b>Schwelle R</b> so weit hochziehen, bis Rot gerade sicher leuchtet. Dasselbe für Grün und Blau. Danach mit Weiß bei voller Helligkeit die <b>Pegel</b> so zurücknehmen, dass es weiß aussieht. Für dieselbe Helligkeitskurve wie bei den LEDs: dasselbe <b>Gamma</b> wie im LED-Gerät eintragen.</div>
     <div class="hint">Stereo als Bild wie am Oszilloskop: <b>links = X, rechts = Y</b>, umgerechnet auf die Punktrate. Läuft über das Gateway (Befehl <code>0x0B</code>, ab Firmware v13) als ILW-UDP an Port 45457 des DAC. Das Gateway muss den DAC erreichen: das Board per WLAN im Gateway-Netz (seine WLAN-IP, nicht die Ethernet-IP). <b>Auto-Pegel</b> zieht leise Musik auf die eingestellte Größe. <b>Vorlauf</b> ist der Puffer im DAC: weniger = weniger Verzögerung, mehr = weniger Aussetzer. Bei Stille (beide Kanäle unter &bdquo;Dunkel unter&ldquo;) geht der Strahl nach der eingestellten Zeit aus, damit kein Punkt stehen bleibt. Der DAC begrenzt die Punktrate zusätzlich auf sein gespeichertes Scanner-Limit. Startet und stoppt mit dem Audio.</div>
   </div>
 
@@ -344,7 +355,7 @@ const BUILTIN_CALCS = {
  "rave": "// Flash on every onset, then fade out. The fade speed follows the averaged\n// loudness of the passage: loud passages fade faster, quiet ones slower.\n// Quiet passages are also pushed down by a gamma curve, so weak onsets vanish\n// instead of flickering. The fade runs after the gamma curve, so \"Decay\" is\n// the half-life you actually see.\n//\n// Rave version (hardtechno, hardstyle, hardcore): while a kick/bass is\n// running, the flash follows the kick instead of all onsets, so off-beat\n// hi-hats, claps and leads do not flash in between. In breakdowns without\n// bass it falls back to all onsets (melody, vocals, risers).\n// In this music \"bass is there\" and \"the mix is dense\" go together, so the\n// bass presence alone decides; no separate density measure needed.\n//\n// v2: the kick only GATES the onsets, it no longer replaces them. The flash\n// height still comes from the onset (which peaks at every kick anyway); the\n// kick only decides whether an onset may pass. v1 used the kick height itself,\n// which a first kick after silence (bass rising from 0) normalised to 1, so\n// every later kick showed as ~0.5 and was crushed further by gamma.\n\nconst BASS_LO = 30, BASS_HI = 150; // Hz, kick + bassline\nconst BASS_ATTACK_MS = 150;        // bass hit = bass rising above its last ~150 ms\nconst BASS_LEVEL_MS = 1000;        // smoothing for \"is there bass at all\"\nconst PROFILE_MS = 60000;          // half-life of the bass \"loud-part level\" (peak hold)\nconst GATE_HOLD_MS = 40;           // gate stays open this long after a kick (onset/kick timing jitter)\n\nexport const params = {\n  decay: {\n    label: \"Decay\", value: 200, min: 0, max: 1000, step: 10, unit: \"ms\",\n    hint: \"Visible half-life of the fade at medium averaged loudness. Loud passages fade up to 2x faster, quiet ones hold up to 2x longer.\",\n  },\n  energyAvg: {\n    label: \"Energy averaging\", value: 4000, min: 0, max: 8000, step: 250, unit: \"ms\",\n    hint: \"How slowly the loudness average (which drives fade speed and gamma) follows the music. Larger = steadier, a single loud hit barely moves it.\",\n  },\n  gamma: {\n    label: \"Gamma (quiet passages)\", value: 3.4, min: 1, max: 5, step: 0.1,\n    hint: \"flash ^ gamma. Slides from 1 (loud: linear, full spread) up to this value (quiet: weak onsets crushed).\",\n  },\n  bassFocus: {\n    label: \"Kick focus\", value: 0.8, min: 0, max: 1, step: 0.05,\n    hint: \"How hard onsets between kicks are suppressed while bass is running. 0 = all onsets (original), 1 = only onsets on a kick.\",\n  },\n  gateThr: {\n    label: \"Kick threshold\", value: 0.3, min: 0.05, max: 0.9, step: 0.05,\n    hint: \"Kick value (see plot) above which the gate opens fully. Lower = more onsets pass.\",\n  },\n  hue: { label: \"Hue\", value: 280, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib }) {\n  const clamp01 = x => Math.min(1, Math.max(0, x));\n\n  const onset = lib.onset();         // 0..1, spikes when the spectrum suddenly grows\n  const loudness = lib.normalizer(); // rms relative to its own recent peak, 0..1\n  const average = lib.smoother();\n  const bassAvg = lib.smoother();\n  const bassHitNorm = lib.normalizer();\n  let light = 0;                     // already gamma-corrected (output space)\n  const gateHold = lib.follower(GATE_HOLD_MS);\n  let bassLvl = 0, bassPeak = 0;     // own smoothing from 0: a first transient cannot set the peak\n\n  return (frame, p) => {\n    const hit = onset(frame.mag);\n    const energy = loudness(frame.rms);\n\n    // Slow loudness average drives both gamma and fade speed.\n    const level = average(energy, Math.max(p.energyAvg, 1));\n    const gamma = lib.lerp(p.gamma, 1, level);\n\n    // Half-life factor 2x .. 1x .. 0.5x for level 0 .. 0.5 .. 1.\n    // Clamp to 1 ms so Decay = 0 means \"instant off\" instead of 0/0.\n    const halfLife = Math.max(p.decay * Math.pow(2, 1 - 2 * level), 1);\n\n    // -- kick: bass rising above its recent level -----------------------------\n    const bass = frame.band(BASS_LO, BASS_HI);\n    const kick = bassHitNorm(Math.max(0, bass - bassAvg(bass, BASS_ATTACK_MS)));\n\n    // -- is bass running? level relative to its loud-part level ---------------\n    bassLvl = bass + (bassLvl - bass) * lib.decay(BASS_LEVEL_MS);\n    bassPeak = Math.max(bassLvl, bassPeak * lib.decay(PROFILE_MS));\n    const bassThere = bassPeak > 0 ? clamp01((bassLvl / bassPeak - 0.15) / 0.35) : 0; // 0 below -16 dB, 1 from -6 dB\n\n    // -- gate: onsets pass on a kick, are damped between kicks ---------------\n    const gate = gateHold(clamp01(kick / Math.max(p.gateThr, 1e-3)));\n    const kickWeight = p.bassFocus * bassThere;\n    const trigger = hit * lib.lerp(1, gate, kickWeight);\n\n    light = Math.max(Math.pow(trigger, gamma), light * lib.decay(halfLife));\n\n    return {\n      light,\n      hue: p.hue,\n      plots: { onset: hit, kick, gate, \"bass there\": bassThere, \"energy avg\": level, trigger },\n    };\n  };\n}\n",
  "spectrum-color": "// Color from the spectrum: bass drives red, mids drive green, treble drives\n// blue. Shows how to return a direct { rgb } instead of brightness + hue.\n\nexport const params = {\n  lowMid:   { label: \"Bass / mid split\", value: 250, min: 60, max: 1000, step: 10, unit: \"Hz\" },\n  midHigh:  { label: \"Mid / treble split\", value: 2500, min: 500, max: 8000, step: 50, unit: \"Hz\" },\n  release:  { label: \"Release\", value: 120, min: 0, max: 1000, step: 10, unit: \"ms\" },\n  contrast: { label: \"Contrast\", value: 2, min: 0.5, max: 4, step: 0.1, hint: \"Exponent on each channel: higher = only the peaks light up.\" },\n};\n\nexport function create({ lib }) {\n  const channels = [0, 1, 2].map(() => ({ gain: lib.normalizer(8000), envelope: lib.follower() }));\n\n  return (frame, p) => {\n    const edges = [30, p.lowMid, p.midHigh, 12000];\n    const rgb = channels.map((c, i) => {\n      const level = c.gain(frame.band(edges[i], edges[i + 1]));\n      return Math.pow(c.envelope(level, p.release), p.contrast);\n    });\n    return { rgb, plots: { bass: rgb[0], mid: rgb[1], treble: rgb[2] } };\n  };\n}\n"
 };
-const APP_BUILD = {"date":"2026-12-21","hash":"202cb09"};
+const APP_BUILD = {"date":"2026-12-21","hash":"5a6f758"};
 
 return { WORKLET_SRC, BUILTIN_CALCS, APP_BUILD };
 })();
@@ -2648,6 +2659,13 @@ const LASER_DEFAULTS = {
   mode: "xy",        // display mode, see LASER_MODES in laser-shapes.js
   minBright: 0.15,   // colour "wie die LEDs": the laser never gets darker than this (0..1)
   ledDelayMs: 0,     // the LEDs are delayed by this much, to meet the laser (its buffers are slower)
+  // Colour calibration of the laser modules (applied last, in every mode):
+  // a diode only lights above a threshold, different for R, G and B; without
+  // it dimmed colours lose a channel and the hue tips over.
+  //   out = level * (thr + (1 - thr) * in^gamma), and 0 stays 0 (dark).
+  thrR: 0, thrG: 0, thrB: 0,        // 0..0.6: where the colour starts to glow
+  lvlR: 1, lvlG: 1, lvlB: 1,        // 0..1: white balance
+  gamma: 1,
   colorMode: "fixed", // fixed (`color`) | rainbow | leds (the colour the LED devices get right now)
   ip: "192.168.168.53",
   port: ILW.PORT,
@@ -2887,7 +2905,7 @@ class LaserOut {
     this.xy[2 * i] = x;
     this.xy[2 * i + 1] = y;
     if (lit) {
-      const [cr, cg, cb] = this.pointColor();
+      const [cr, cg, cb] = this.calibrated(this.pointColor());
       this.rgb[3 * i] = cr; this.rgb[3 * i + 1] = cg; this.rgb[3 * i + 2] = cb;
     } else {
       this.rgb[3 * i] = 0; this.rgb[3 * i + 1] = 0; this.rgb[3 * i + 2] = 0;
@@ -2895,6 +2913,23 @@ class LaserOut {
     }
     this.lastX = x; this.lastY = y;
     if (++this.n >= Math.max(1, Math.min(MAX_PPP, this.cfg.ppp | 0))) this.flush();
+  }
+
+  // Lookup tables per channel, rebuilt when the calibration changes.
+  calibrated([r, g, b]) {
+    const c = this.cfg;
+    const key = `${c.thrR},${c.thrG},${c.thrB},${c.lvlR},${c.lvlG},${c.lvlB},${c.gamma}`;
+    if (this._calKey !== key) {
+      this._calKey = key;
+      const gm = Math.max(0.2, Math.min(4, +c.gamma || 1));
+      const lut = (thr, lvl) => {
+        const t = Math.max(0, Math.min(0.9, +thr || 0)), l = Math.max(0, Math.min(1, lvl ?? 1));
+        return Uint8Array.from({ length: 256 }, (_, v) => v === 0 ? 0 : Math.round(255 * l * (t + (1 - t) * Math.pow(v / 255, gm))));
+      };
+      this._cal = [lut(c.thrR, c.lvlR), lut(c.thrG, c.lvlG), lut(c.thrB, c.lvlB)];
+    }
+    const [lr, lg, lb] = this._cal;
+    return [lr[r], lg[g], lb[b]];
   }
 
   pointColor() {
@@ -4041,12 +4076,18 @@ function startLaser() {
 
 function initLaserUi() {
   const c = laser.cfg;
-  const nums = ["size", "gain", "intensity", "offX", "offY", "bright", "blank", "minBright"];
+  const nums = ["size", "gain", "intensity", "offX", "offY", "bright", "blank", "minBright", "thrR", "thrG", "thrB", "lvlR", "lvlG", "lvlB"];
   $("laser-enabled").checked = c.enabled;
   $("laser-ip").value = c.ip;
   $("laser-pps").value = c.pps;
   $("laser-holdMs").value = c.holdMs;
   $("laser-leadMs").value = c.leadMs;
+  $("laser-gamma").value = c.gamma;
+  $("laser-gamma").addEventListener("change", (e) => {
+    const v = Math.max(0.2, Math.min(4, parseFloat(e.target.value) || 1));
+    e.target.value = v;
+    laser.set("gamma", v);
+  });
   $("laser-ledDelayMs").value = c.ledDelayMs;
   $("laser-ledDelayMs").addEventListener("change", (e) => {
     const v = Math.max(0, Math.min(500, Math.round(+e.target.value) || 0));

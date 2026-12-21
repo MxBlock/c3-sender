@@ -40,6 +40,13 @@ export const LASER_DEFAULTS = {
   mode: "xy",        // display mode, see LASER_MODES in laser-shapes.js
   minBright: 0.15,   // colour "wie die LEDs": the laser never gets darker than this (0..1)
   ledDelayMs: 0,     // the LEDs are delayed by this much, to meet the laser (its buffers are slower)
+  // Colour calibration of the laser modules (applied last, in every mode):
+  // a diode only lights above a threshold, different for R, G and B; without
+  // it dimmed colours lose a channel and the hue tips over.
+  //   out = level * (thr + (1 - thr) * in^gamma), and 0 stays 0 (dark).
+  thrR: 0, thrG: 0, thrB: 0,        // 0..0.6: where the colour starts to glow
+  lvlR: 1, lvlG: 1, lvlB: 1,        // 0..1: white balance
+  gamma: 1,
   colorMode: "fixed", // fixed (`color`) | rainbow | leds (the colour the LED devices get right now)
   ip: "192.168.168.53",
   port: ILW.PORT,
@@ -279,7 +286,7 @@ export class LaserOut {
     this.xy[2 * i] = x;
     this.xy[2 * i + 1] = y;
     if (lit) {
-      const [cr, cg, cb] = this.pointColor();
+      const [cr, cg, cb] = this.calibrated(this.pointColor());
       this.rgb[3 * i] = cr; this.rgb[3 * i + 1] = cg; this.rgb[3 * i + 2] = cb;
     } else {
       this.rgb[3 * i] = 0; this.rgb[3 * i + 1] = 0; this.rgb[3 * i + 2] = 0;
@@ -287,6 +294,23 @@ export class LaserOut {
     }
     this.lastX = x; this.lastY = y;
     if (++this.n >= Math.max(1, Math.min(MAX_PPP, this.cfg.ppp | 0))) this.flush();
+  }
+
+  // Lookup tables per channel, rebuilt when the calibration changes.
+  calibrated([r, g, b]) {
+    const c = this.cfg;
+    const key = `${c.thrR},${c.thrG},${c.thrB},${c.lvlR},${c.lvlG},${c.lvlB},${c.gamma}`;
+    if (this._calKey !== key) {
+      this._calKey = key;
+      const gm = Math.max(0.2, Math.min(4, +c.gamma || 1));
+      const lut = (thr, lvl) => {
+        const t = Math.max(0, Math.min(0.9, +thr || 0)), l = Math.max(0, Math.min(1, lvl ?? 1));
+        return Uint8Array.from({ length: 256 }, (_, v) => v === 0 ? 0 : Math.round(255 * l * (t + (1 - t) * Math.pow(v / 255, gm))));
+      };
+      this._cal = [lut(c.thrR, c.lvlR), lut(c.thrG, c.lvlG), lut(c.thrB, c.lvlB)];
+    }
+    const [lr, lg, lb] = this._cal;
+    return [lr[r], lg[g], lb[b]];
   }
 
   pointColor() {
