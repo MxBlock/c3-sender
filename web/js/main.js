@@ -44,6 +44,7 @@ const serialRgb = new SerialRgb({ onState: onSerialState });
 // Laser: stereo audio as XY points, ILW-UDP through the gateway (firmware v13+).
 const laser = new LaserOut({
   ledColor: () => light,
+  hasLight: () => Boolean(engine.runner),
   send: (ip, port, payload) => gateway.connected && gateway.sendStream(udpPacket(ip, port, payload)),
 });
 const LASER_MIN_FW = 13;

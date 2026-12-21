@@ -7,8 +7,8 @@ export const LASER_MODES = [
   ["xy", "Oszilloskop XY (L = X, R = Y)"],
   ["specLine", "Spektrum als Linie"],
   ["specCircle", "Spektrum als Kreis"],
-  ["hex", "Puls-Hexagon (Bass)"],
-  ["lissajous", "Lissajous (tanzt zur Musik)"],
+  ["hex", "Puls-Hexagon (Licht-Output)"],
+  ["lissajous", "Lissajous (tanzt zum Licht-Output)"],
 ];
 
 const FFT_N = 1024;
@@ -155,10 +155,17 @@ export class ShapeEngine {
   }
 
   // One frame of n points (unit coordinates) for `mode`; dt = frame length in s.
-  frame(mode, n, dt, out = new Float32Array(2 * n), intensity = 0.5) {
+  // light: the app's light output right now (0..1, what the LEDs get), or
+  // null without a calculation: then the shapes use the bass punch instead.
+  frame(mode, n, dt, out = new Float32Array(2 * n), intensity = 0.5, light = null) {
     const I = Math.max(0, Math.min(1, intensity));
+
     this.time += dt;
     this.analyse(dt);
+    const drive = Number.isFinite(light) ? light : this.pulse;
+    // a flash: the light jumps up from low
+    const flash = drive - (this.prevDrive ?? 0) > 0.4 && drive > 0.6;
+    this.prevDrive = drive;
     const norm = 1 / Math.max(this.env, 0.02);
     const t = this.time;
     let vx, vy;
@@ -185,10 +192,11 @@ export class ShapeEngine {
         break;
       }
       case "hex": {
-        // hexagon that only pulses with the kick: small at rest, full on a hit
+        // hexagon whose size is the light output (same as the LEDs):
+        // small when dark, full size at full light
         const K = 6;
-        const rest = 0.45 - 0.3 * I;                      // more intensity = smaller at rest
-        const r = rest + (1 - rest) * Math.min(1, this.pulse * (0.6 + 0.8 * I));
+        const rest = 0.45 - 0.3 * I;                      // more intensity = smaller when dark
+        const r = rest + (1 - rest) * Math.min(1, drive * (0.6 + 0.8 * I));
         vx = new Float32Array(K); vy = new Float32Array(K);
         for (let k = 0; k < K; k++) {
           const a = Math.PI / 2 + 2 * Math.PI * k / K;
@@ -200,13 +208,15 @@ export class ShapeEngine {
         const ratios = [[1, 2], [2, 3], [3, 4], [3, 5], [5, 4], [1, 3], [4, 5]];
         // new figure every 8 s, or on a hard kick (at most every 1.5 s)
         this.lisIdx ??= 0; this.lisAt ??= 0;
-        if (t - this.lisAt > 8 || (this.pulse > 0.85 && t - this.lisAt > 1.5)) { this.lisIdx++; this.lisAt = t; }
+        if (t - this.lisAt > 8 || (flash && t - this.lisAt > 0.5)) { this.lisIdx++; this.lisAt = t; }
         const [fa, fb] = ratios[this.lisIdx % ratios.length];
         const K = 240;
-        this.lisPh = (this.lisPh ?? 0) + dt * (0.5 + 8 * I * this.pulse + 1.5 * I * this.bass);
+        // dances with the light output: size and speed follow it, a flash
+        // switches the figure
+        this.lisPh = (this.lisPh ?? 0) + dt * (0.5 + 8 * I * drive);
         const ph = this.lisPh;
-        const lv = comp(this.level * norm);
-        const s = Math.min(1, (0.2 + 0.8 * lv) * (0.5 + 0.5 * I) + 0.35 * I * this.pulse);
+        const rest = 0.4 - 0.25 * I;
+        const s = Math.min(1, rest + (1 - rest) * drive);
         vx = new Float32Array(K); vy = new Float32Array(K);
         for (let k = 0; k < K; k++) {
           const u = 2 * Math.PI * k / K;

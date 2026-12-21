@@ -101,8 +101,11 @@ const clamp16 = (v) => (v > 32767 ? 32767 : v < -32768 ? -32768 : Math.round(v))
 export class LaserOut {
   // send(ip4, port, payload: Uint8Array) -> bool   (false: not sent)
   // ledColor: () => ({ r, g, b }) 0..1, the colour going to the LEDs right now
-  constructor({ send, storage = store, ledColor = null }) {
+  // hasLight: () => whether a light calculation is running (else the shapes
+  // follow the bass instead of the light output)
+  constructor({ send, storage = store, ledColor = null, hasLight = null }) {
     this.ledColor = ledColor;
+    this.hasLight = hasLight;
     this.sendUdp = send;
     this.storage = storage;
     this.cfg = { ...LASER_DEFAULTS, ...storage.get("laser", {}) };
@@ -238,7 +241,9 @@ export class LaserOut {
     while (k-- > 0) {
       if (!this.frame || this.fi >= this.frame.length / 2) {
         if (!this.frame || this.frame.length !== 2 * F) this.frame = new Float32Array(2 * F);
-        sh.frame(c.mode, F, F / c.pps, this.frame, c.intensity ?? 0.5);
+        const L = this.ledColor?.();
+        const light = L && this.hasLight?.() !== false ? Math.max(L.r, L.g, L.b) : null;
+        sh.frame(c.mode, F, F / c.pps, this.frame, c.intensity ?? 0.5, light);
         this.fi = 0;
         // The new frame may start a bit away from where the last one ended:
         // glide over the first part instead of jumping.

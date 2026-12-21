@@ -173,3 +173,20 @@ console.log("laser tests ok");
   const q = pt(points(sent).at(-1).p, 9);
   assert.deepEqual([q.r, q.g, q.b], [255, 128, 0]);
 }
+
+// Puls-Hexagon: size follows the light output
+{
+  const radius = (lightLevel) => {
+    const sent = [];
+    const laser = new LaserOut({ send: (ip, port, p) => { sent.push({ ip, port, p }); return true; }, storage: mem,
+      ledColor: () => ({ r: lightLevel, g: 0, b: 0 }), hasLight: () => true });
+    Object.assign(laser.cfg, { leadMs: 0, auto: false, mode: "hex", colorMode: "fixed", size: 1, intensity: 0.5, pps: 30000, ppp: 200 });
+    laser.start();
+    for (let i = 0; i < 20; i++) laser.push(new Float32Array(480).fill(0.3), new Float32Array(480).fill(0.3), 48000);
+    laser.flush();
+    const all = points(sent).flatMap((s) => Array.from({ length: s.p[2] }, (_, i) => pt(s.p, i))).slice(-700);
+    return Math.max(...all.map((q) => Math.hypot(q.x, q.y))) / 32767;
+  };
+  const dark = radius(0), full = radius(1);
+  assert.ok(Math.abs(dark - 0.3) < 0.02 && full > 0.98, `hex radius dark ${dark.toFixed(2)} full ${full.toFixed(2)}`);
+}
