@@ -935,7 +935,7 @@ function startLaser() {
 
 function initLaserUi() {
   const c = laser.cfg;
-  const nums = ["size", "gain", "offX", "offY", "bright", "blank"];
+  const nums = ["size", "gain", "intensity", "offX", "offY", "bright", "blank"];
   $("laser-enabled").checked = c.enabled;
   $("laser-ip").value = c.ip;
   $("laser-pps").value = c.pps;

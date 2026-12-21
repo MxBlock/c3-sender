@@ -46,6 +46,7 @@ export const LASER_DEFAULTS = {
                      // 1500-byte WLAN MTU (7 B/point -> <= 209), the DAC drops fragments
   size: 0.5,         // 0..1 of the full DAC range
   gain: 1,           // input gain before size
+  intensity: 0.5,    // shape modes: how strongly the music moves the picture
   auto: true,        // auto level: scale the recent peak of the input to `size`
   offX: 0, offY: 0,  // -1..1 of the full range
   swap: false, invX: false, invY: false,
@@ -233,7 +234,7 @@ export class LaserOut {
     while (k-- > 0) {
       if (!this.frame || this.fi >= this.frame.length / 2) {
         if (!this.frame || this.frame.length !== 2 * F) this.frame = new Float32Array(2 * F);
-        sh.frame(c.mode, F, F / c.pps, this.frame);
+        sh.frame(c.mode, F, F / c.pps, this.frame, c.intensity ?? 0.5);
         this.fi = 0;
         // The new frame may start a bit away from where the last one ended:
         // glide over the first part instead of jumping.
