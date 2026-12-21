@@ -32,8 +32,20 @@ await page.evaluateOnNewDocument(() => {
     open: async (o) => { window.__serBaud = o.baudRate; }, close: async () => {},
     getInfo: () => ({ usbVendorId: 0x1a86 }), addEventListener() {},
   };
+  // the ILDAWave on its own USB-C: answers HELLO (0x49 0x7F), collects frames
+  let boardEmit;
+  window.__board = [];
+  const boardPort = {
+    readable: new ReadableStream({ start(c) { boardEmit = (s) => c.enqueue(enc.encode(s)); } }),
+    writable: new WritableStream({ write(chunk) {
+      for (const b of chunk) window.__board.push(b);
+      if (chunk.length >= 4 && chunk[1] === 0x49 && chunk[2] === 0x7f) setTimeout(() => boardEmit('{"t":"ilw","product":"ILDAWaveX16 V2","fw":"0.2.0-edfix8"}\n'), 5);
+    } }),
+    open: async () => {}, close: async () => {}, setSignals: async () => {},
+    getInfo: () => ({ usbVendorId: 0x303a }), addEventListener() {}, removeEventListener() {},
+  };
   const serial = new EventTarget();
-  serial.requestPort = async (o) => (o.filters.some((f) => f.usbVendorId === 0x1a86) ? serPort : port);
+  serial.requestPort = async (o) => (o.filters.some((f) => f.usbVendorId === 0x1a86) ? serPort : window.__pickBoard ? boardPort : port);
   serial.getPorts = async () => [];
   Object.defineProperty(navigator, "serial", { value: serial });
   // screen share mock: a pulsing tone + a solid teal picture (Spotify-like background)
@@ -211,6 +223,38 @@ assert.ok(pts.every((u) => u.d[2] <= 200 && u.d.length === 3 + 7 * u.d[2]), "POI
 assert.ok(nPts > 25000 && nPts < 50000, "about the point rate for ~2 s (plus lead-in)");
 assert.ok(litPts > 1000, "the beam is on with the LED colour");
 assert.deepEqual(ilw.at(-1).d, [0x49, 3, 0], "ends with CONTROL STOP");
+assert.equal(errors.length, 0, "no page errors");
+
+// Laser over USB straight to the board: link switch, "Board verbinden", ILW frames on the board port
+await page.select("#laser-link", "usb");
+assert.equal(await page.$eval("#laser-ip-field", (el) => el.hidden), true, "USB: no IP field");
+assert.equal(await page.$eval("#laser-usb-btn", (el) => el.hidden), false, "USB: connect button");
+await page.evaluate(() => { window.__pickBoard = true; });
+await page.click("#laser-usb-btn");
+await page.waitForFunction(() => document.querySelector("#laser-usb-btn").textContent.includes("edfix8"));
+await page.evaluate(() => { window.__board.length = 0; window.__written.length = 0; });
+await page.click("#start-btn");
+await new Promise((r) => setTimeout(r, 1500));
+const usbStatus = await page.$eval("#laser-status", (el) => el.textContent);
+await page.click("#start-btn");
+await new Promise((r) => setTimeout(r, 300));
+const bframes = [];
+let cur5 = [];
+for (const b of await page.evaluate(() => window.__board.slice())) {
+  if (b === 0) { const d = cobsDecode(cur5); bframes.push(d.slice(0, -1)); cur5 = []; } else cur5.push(b);
+}
+const bpts = bframes.filter((d) => d[1] === 2).reduce((n, d) => n + d[2], 0);
+const viaGw = [];
+let cur6 = [];
+for (const b of await page.evaluate(() => window.__written.slice())) {
+  if (b === 0) { const p = cobsDecode(cur6); if (p[0] === 11) viaGw.push(p); cur6 = []; } else cur6.push(b);
+}
+console.log("laser usb:", { status: usbStatus, frames: bframes.length, points: bpts, viaGateway: viaGw.length });
+assert.deepEqual(bframes[0].slice(0, 5), [0x49, 1, 1, 5, 3], "USB: CONFIG first");
+assert.ok(bpts > 20000, "USB: points at the point rate");
+assert.deepEqual(bframes.at(-1), [0x49, 3, 0], "USB: STOP last");
+assert.equal(viaGw.length, 0, "USB: nothing through the gateway");
+assert.ok(usbStatus.includes("USB"), "status says USB");
 assert.equal(errors.length, 0, "no page errors");
 await browser.close();
 console.log("OK");

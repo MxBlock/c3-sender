@@ -98,7 +98,7 @@ export class Gateway {
   // A port this page was already allowed to use (no picker), else null.
   async knownPort() {
     const ports = await navigator.serial.getPorts();
-    return ports.find((p) => p.getInfo().usbVendorId === ESPRESSIF_VID) || null; // never the old-system ESP's CH340/CP210x
+    return ports.find((p) => p.getInfo().usbVendorId === ESPRESSIF_VID && !this.skipPort?.(p)) || null; // never the old-system ESP's CH340/CP210x (nor the ILDAWave, see skipPort)
   }
 
   async connect({ pick = true, port = null } = {}) {

@@ -48,6 +48,7 @@ export const LASER_DEFAULTS = {
   lvlR: 1, lvlG: 1, lvlB: 1,        // 0..1: white balance
   gamma: 1,
   colorMode: "fixed", // fixed (`color`) | rainbow | leds (the colour the LED devices get right now)
+  link: "wifi",      // wifi: ILW-UDP through the gateway | usb: straight to the board's USB-C
   ip: "192.168.168.53",
   port: ILW.PORT,
   pps: 30000,
@@ -154,7 +155,8 @@ export class LaserOut {
     this.hue = 0;
   }
 
-  get ip() { return parseIp(this.cfg.ip); }
+  // Over USB the address is not used (the link goes to the board itself).
+  get ip() { return this.cfg.link === "usb" ? [0, 0, 0, 0] : parseIp(this.cfg.ip); }
 
   sendConfig() {
     const ip = this.ip;
@@ -168,6 +170,7 @@ export class LaserOut {
     this.running = true;
     this.stats = { points: 0, packets: 0, failed: 0, blanked: 0 };
     this.sendConfig();
+    this.cfgSentAt = performance.now();
     // A blanked lead-in at the centre: the DAC then runs this far ahead of
     // the browser and rides out short main-thread stalls.
     const lead = Math.round(this.cfg.pps * this.cfg.leadMs / 1000);
@@ -338,6 +341,18 @@ export class LaserOut {
   }
 
   flush() {
+    // USB: the same CONFIG again every second, without CLEAR. The board takes
+    // it as a keep-alive; after a board restart or a long gap it switches the
+    // output back on by itself. (Over UDP not: firmware without the keep-alive
+    // would clear its buffer.)
+    if (this.cfg.link === "usb" && this.running) {
+      const now = performance.now();
+      if (!(now - this.cfgSentAt < 1000)) {
+        this.cfgSentAt = now;
+        const ip = this.ip;
+        if (ip) this.sendUdp(ip, this.cfg.port, configPacket(this.cfg.pps, ILW.CFG_OUTPUT_ENABLE));
+      }
+    }
     if (this.n === 0) return;
     const ip = this.ip;
     const pkt = pointsPacket(this.xy, this.rgb, this.n);

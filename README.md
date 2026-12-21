@@ -23,7 +23,7 @@ Basis: `MxBlock/live-light` @ `9847886` (18.11.2026). `engine.js`, `calc.js`, `l
 | `tools/build.mjs` | `node tools/build.mjs` erzeugt `generated.js` und `dist/` neu (nur Node, keine Pakete) |
 | `tools/build_firmware.sh` | Firmware → `firmware/build/*.bin` (arduino-cli), Grundlage für den Browser-Flasher |
 | `.github/workflows/pages.yml` | `git push` → Firmware + App bauen → GitHub Pages |
-| `tests/browser.test.mjs` | E2E-Test mit simuliertem C3 (Mock-Serial, Testsignal), auch der Laser über `0x0B` (CONFIG, POINTS ≤ 200, STOP) |
+| `tests/browser.test.mjs` | E2E-Test mit simuliertem C3 (Mock-Serial, Testsignal), auch der Laser über `0x0B` (CONFIG, POINTS ≤ 200, STOP) und „USB direkt am Board“ (HELLO, Frames am Board-Port, nichts über das Gateway) |
 | `tests/site.test.mjs` | Gehostete Version: installierbar, offline, Update-Angebot, esptool-js lädt |
 
 ## Inbetriebnahme
@@ -133,22 +133,29 @@ Läuft unabhängig vom C3; beide Ausgänge können gleichzeitig aktiv sein.
 
 Der Browser rendert die DMX-Daten selbst. Der C3 macht nur den Art-Net-Rahmen. Neue Geräte oder Layouts brauchen deshalb kein Reflash.
 
-## Laser: Audio als XY auf dem ILDAWaveX16 (Branch `laser`)
+## Laser: Audio als XY auf dem ILDAWaveX16
 
 ```
 Audio (Stereo) ─► xy-tap-Worklet ─► laser.js: links = X, rechts = Y, auf Punktrate umgerechnet
-               ─► ILW-UDP-POINTS (XYRGB8) ─► Gateway 0x0B UDP ─► WLAN ─► ILDAWaveX16 :45457
+               ─► ILW-POINTS (XYRGB8) ─┬► USB direkt am Board (Web Serial, empfohlen)
+                                       └► Gateway 0x0B UDP ─► WLAN ─► ILDAWaveX16 :45457
 ```
+
+**Verbindung „USB direkt am Board“ (empfohlen):** Das ILDAWave hängt mit seinem USB-C am PC, die App öffnet es per Web Serial („Board verbinden“, beim ersten Mal Port wählen, danach automatisch, auch nach einem Neustart des Boards). Dieselben ILW-Pakete gehen als Frames `COBS(Datagramm + XOR) 0x00` über USB. USB hat Flusskontrolle: nichts geht verloren, kein WLAN im Weg. Das WLAN des Boards kann aus bleiben, damit fallen auch die Störungen durch den Funk auf X/Y weg. Die App schickt dabei jede Sekunde ein CONFIG ohne „Puffer leeren“ als Lebenszeichen: Nach einem Neustart oder einer Pause über 0,5 s schaltet das Board die Ausgabe selbst wieder ein. Braucht die gepatchte Board-Firmware (0.2.0-edfix8, siehe stanleyondrus/ILDAWaveX16V2#14); ob ein ILDAWave antwortet, prüft die App mit einem HELLO (`0x49 0x7F`, Antwort `{"t":"ilw",...}`). Gemessen: 10 s bei 24 kpps, 241.200 Punkte gesendet und angekommen, 0 Unterläufe, 0 verworfen.
+
+**Warum nicht mehr WLAN:** Über den Dongle kam das Board zeitweise nur auf −84 dBm Empfang, dann kamen nur ~6.400 von 24.000 Punkten/s an, mit Pausen bis 300 ms (siehe Issue #1). Über WLAN geht es, wenn die Funkstrecke gut ist.
 
 | Teil | Was |
 |---|---|
 | `web/js/laser.js` | Umrechnung (lineare Interpolation, beliebige Abtastrate → Punkte/s), ILW-Pakete, Dunkeltastung bei Stille, 60 ms dunkler Vorlauf als Polster gegen Ruckler im Browser |
 | `web/js/analyzer-worklet.js` | zweiter Prozessor `xy-tap`: rohe Stereo-Blöcke (256 Samples), Mono wird auf beide Kanäle kopiert |
+| `web/js/boardusb.js` | `BoardLink`: Web Serial zum ILDAWave, HELLO-Prüfung, Frames, Rückstau über ~150 ms wird vom ältesten Ende her verworfen |
+| `tests/boardusb.test.mjs` | `node tests/boardusb.test.mjs`: Framing, HELLO, Laser über USB mit Lebenszeichen, Rückstau (simuliertes Board) |
 | `web/js/gateway.js` | `udpPacket()` und `sendStream()`: Punktpakete bleiben in Reihenfolge, nur ein Rückstau über ~150 ms wird vom ältesten Ende her verworfen (Licht-Frames gewinnen weiter nur als neuester) |
 | Firmware v13 | Befehl `0x0B`, `rxBuf` 700 → 2048 B, `gw`-Zeile zählt `udp`/`udperr` |
 | `tests/laser.test.mjs` | `node tests/laser.test.mjs`, ohne Pakete |
 
-Panel **Laser** in der App: DAC-IP, Punkte/s, Größe, Verstärkung, Versatz, Tauschen/Spiegeln, Farbe, Helligkeit, Dunkel-Schwelle und -Zeit. Startet und stoppt mit dem Audio. Beim Stopp geht ILW `STOP` raus.
+Panel **Laser** in der App: Verbindung (USB/WLAN), DAC-IP (nur WLAN), Punkte/s, Größe, Verstärkung, Versatz, Tauschen/Spiegeln, Farbe, Helligkeit, Dunkel-Schwelle und -Zeit. Startet und stoppt mit dem Audio. Beim Stopp geht ILW `STOP` raus.
 
 **Warum ILW-UDP und nicht Ether Dream:** Ether Dream läuft über TCP mit Antwort pro Datenpaket. Das ILDAWave braucht dafür rund 30 ms pro Paket, Clients wie Modulaser halten nur 1.799 Punkte vor, also flackert und stockt es. ILW-UDP wird vom Sender getaktet. Gemessen direkt per UDP (Node, ohne Gateway): 6 s bei 30 kpps, 182.100 Punkte gesendet und angekommen, 0 Unterläufe, 0 verworfen.
 
