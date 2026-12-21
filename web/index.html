@@ -162,6 +162,10 @@
       <label class="field">Punkte/s <input id="laser-pps" type="number" min="1000" max="100000" step="1000" style="width:6em"></label>
       <span class="status" id="laser-status"></span>
     </div>
+    <div class="row" id="laser-edge-row" hidden>
+      <canvas id="laser-edge-preview" width="384" height="288" style="max-width:384px;width:100%;background:#000;border-radius:4px"></canvas>
+      <span class="hint" id="laser-edge-hint">Konturen: zeichnet die Umrisse der Bildschirm- oder Tab-Aufnahme (Eingang &bdquo;Bildschirm&ldquo; oder &bdquo;Tab&ldquo;), z.&nbsp;B. ein Schwarz-Weiß-Video wie Bad Apple. Die Grenze zwischen hell und dunkel wird automatisch gewählt; je weniger Linien, desto ruhiger das Bild. Das Video läuft dafür mit 30 Bildern/s, die Vorschau zeigt, was der Laser zeichnet. Der Laser bleibt auch bei Stille an, solange es Konturen gibt.</span>
+    </div>
     <div class="row">
       <label class="field">Größe <input id="laser-size" type="range" min="0" max="1" step="0.01"></label>
       <label class="field">Verstärkung <input id="laser-gain" type="range" min="0.25" max="8" step="0.05"></label>

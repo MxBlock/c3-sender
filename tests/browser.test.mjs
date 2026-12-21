@@ -57,9 +57,13 @@ await page.evaluateOnNewDocument(() => {
     const src = ac.createBufferSource(); src.buffer = buf; src.loop = true; src.connect(dst); src.start();
     const cv = document.createElement("canvas"); cv.width = 320; cv.height = 180;
     const c = cv.getContext("2d");
-    const paint = () => { c.fillStyle = "rgb(20,150,140)"; c.fillRect(0, 0, 320, 180); };
-    paint(); setInterval(paint, 200);
-    const video = cv.captureStream(5).getVideoTracks()[0];
+    // window.__figure: a white figure on black instead (Bad Apple style, for the contour mode)
+    const paint = () => {
+      c.fillStyle = window.__figure ? "#000" : "rgb(20,150,140)"; c.fillRect(0, 0, 320, 180);
+      if (window.__figure) { c.fillStyle = "#fff"; c.beginPath(); c.arc(110, 90, 50, 0, 2 * Math.PI); c.fill(); c.fillRect(200, 40, 60, 100); }
+    };
+    paint(); setInterval(paint, 100);
+    const video = cv.captureStream(10).getVideoTracks()[0];
     return new MediaStream([dst.stream.getAudioTracks()[0], video]);
   };
   window.__emit = (s) => emit(s);
@@ -229,6 +233,44 @@ assert.ok(litPts > 1000, "the beam is on with the LED colour");
 assert.ok(bframes.filter((d) => d[1] === 1).slice(1).every((d) => d[4] === 1), "keep-alive CONFIG without clear");
 assert.deepEqual(bframes.at(-1), [0x49, 3, 0], "ends with CONTROL STOP");
 assert.equal(viaGw, 0, "nothing for the laser through the gateway");
+assert.equal(errors.length, 0, "no page errors");
+
+// Contour mode: outlines of the screen capture (a disk and a rectangle) on the laser
+assert.equal(await page.$eval("#laser-edge-row", (el) => el.hidden), true, "no preview outside the contour mode");
+await page.evaluate(() => { window.__figure = true; });
+await page.select("#laser-mode", "edges");
+assert.equal(await page.$eval("#laser-edge-row", (el) => el.hidden), false, "preview row shown");
+await page.select("#input-select", "screen");
+await page.$eval("#laser-colorMode", (el) => { el.value = "fixed"; el.dispatchEvent(new Event("change")); });
+await page.click("#start-btn");
+await new Promise((r) => setTimeout(r, 1200));
+await page.evaluate(() => { window.__board.length = 0; });
+await new Promise((r) => setTimeout(r, 1300));
+const edgeStatus = await page.$eval("#laser-status", (el) => el.textContent);
+await page.click("#start-btn");
+await new Promise((r) => setTimeout(r, 300));
+const eframes = [];
+let cur7 = [];
+for (const b of await page.evaluate(() => window.__board.slice())) {
+  if (b === 0) { const d = cobsDecode(cur7); eframes.push(d.slice(0, -1)); cur7 = []; } else cur7.push(b);
+}
+const epts = eframes.filter((d) => d[1] === 2).flatMap((d) => Array.from({ length: d[2] }, (_, i) => {
+  const o = 3 + 7 * i, x = (d[o] | (d[o + 1] << 8)) << 16 >> 16, y = (d[o + 2] | (d[o + 3] << 8)) << 16 >> 16;
+  return { x, y, lit: d[o + 4] + d[o + 5] + d[o + 6] > 0 };
+}));
+const elit = epts.filter((q) => q.lit);
+const preview = await page.$eval("#laser-edge-preview", (cv) => {
+  const d = cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data;
+  let green = 0;
+  for (let i = 0; i < d.length; i += 4) if (d[i + 1] > 150 && d[i] < 120) green++;
+  return green;
+});
+console.log("contours:", { status: edgeStatus, points: epts.length, lit: elit.length, previewPixels: preview });
+assert.match(edgeStatus, /Konturen: 2 Linien/, "two outlines traced");
+assert.ok(elit.length > epts.length * 0.7, "the outlines are drawn lit");
+// lit points sit on the left disk (centre ~ x -0.39 of the width) or the right rectangle
+assert.ok(elit.some((q) => q.x < -5000) && elit.some((q) => q.x > 5000), "both figures");
+assert.ok(preview > 200, "preview shows the traced lines");
 assert.equal(errors.length, 0, "no page errors");
 await browser.close();
 console.log("OK");

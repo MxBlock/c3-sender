@@ -20,10 +20,12 @@
 import { store } from "./store.js";
 
 import { ShapeEngine, hsvRgb } from "./laser-shapes.js";
+import { buildPath } from "./laser-edges.js";
 
 export const MAX_PPP = 200;   // points per packet (small packets: low latency)
 const FRAME_FPS = 40;        // shape modes: frames per second
 const SEAM_GLIDE = 0.05;     // part of a frame used to glide from the end of the last one
+const EDGE_FPS = 30;         // contour mode: frames per second (more points per frame than the shapes)
 const DARK_MOVE_PTS = 12;
 
 export const ILW = {
@@ -103,7 +105,9 @@ export class LaserOut {
   // ledColor: () => ({ r, g, b }) 0..1, the colour going to the LEDs right now
   // hasLight: () => whether a light calculation is running (else the shapes
   // follow the bass instead of the light output)
-  constructor({ send, storage = store, ledColor = null, hasLight = null }) {
+  // edges: () => the lines of the screen capture right now (laser-edges.js), or null
+  constructor({ send, storage = store, ledColor = null, hasLight = null, edges = null }) {
+    this.edges = edges;
     this.ledColor = ledColor;
     this.hasLight = hasLight;
     this.send = send;
@@ -121,7 +125,7 @@ export class LaserOut {
     this.storage.set("laser", this.cfg);
     if (this.running && key === "pps") this.sendConfig();
     // new picture: next frame at once, and the jump to it dark
-    if (key === "mode") { this.frame = null; this.lastU = undefined; this.wasLit = false; this.pos = 0; }
+    if (key === "mode") { this.frame = null; this.path = null; this.lastU = undefined; this.wasLit = false; this.pos = 0; }
   }
 
   resetStream() {
@@ -141,6 +145,8 @@ export class LaserOut {
     this.shapes = new ShapeEngine();
     this.ptAcc = 0;          // shape modes: fractional points carried between blocks
     this.frame = null;
+    this.path = null;        // contour mode: the current frame (xy + lit)
+    this.edgeT = 0;
     this.fi = 0;
     this.hue = 0;
   }
@@ -222,6 +228,7 @@ export class LaserOut {
   // is long at the point rate (the same pacing as XY), a new frame whenever
   // the current one is drawn.
   pushShape(l, r, sampleRate) {
+    if (this.cfg.mode === "edges") return this.pushEdges(l, r, sampleRate);
     const c = this.cfg, sh = this.shapes;
     sh.feed(l, r, sampleRate);
     this.ptAcc += l.length * c.pps / sampleRate;
@@ -243,11 +250,7 @@ export class LaserOut {
         // The new frame may start a bit away from where the last one ended:
         // glide over the first part instead of jumping.
         // (After a mode switch or the lead-in: from the last DAC position.)
-        if (this.lastU === undefined) {
-          let u = amp ? (this.lastX - ox) / amp * sx : 0, v = amp ? (this.lastY - oy) / amp * sy : 0;
-          if (c.swap) { const t = u; u = v; v = t; }
-          this.lastU = Math.max(-1, Math.min(1, u)); this.lastV = Math.max(-1, Math.min(1, v));
-        }
+        if (this.lastU === undefined) this.unitFromLast();
         this.seamU = this.lastU - this.frame[0];
         this.seamV = this.lastV - this.frame[1];
       }
@@ -263,6 +266,47 @@ export class LaserOut {
       if (lit && !this.wasLit) this.darkMove = DARK_MOVE_PTS;
       this.wasLit = lit;
       if (lit && this.darkMove > 0) { this.darkMove--; lit = false; }
+      this.emit(clamp16(ox + sx * a * amp), clamp16(oy + sy * b * amp), lit);
+    }
+  }
+
+  // Beam position (lastX/lastY, DAC units) in unit coordinates, before swap.
+  unitFromLast() {
+    const c = this.cfg, amp = 32767 * c.size;
+    const ox = c.offX * 32767, oy = c.offY * 32767;
+    let u = amp ? (this.lastX - ox) / amp * (c.invX ? -1 : 1) : 0, v = amp ? (this.lastY - oy) / amp * (c.invY ? -1 : 1) : 0;
+    if (c.swap) { const t = u; u = v; v = t; }
+    this.lastU = Math.max(-1, Math.min(1, u)); this.lastV = Math.max(-1, Math.min(1, v));
+  }
+
+  // Contour mode: the outlines of the screen capture. The path carries its own
+  // dark jumps, so no blanking by silence here (a quiet scene in a video is
+  // still a picture) and no extra dark move.
+  pushEdges(l, r, sampleRate) {
+    const c = this.cfg;
+    this.ptAcc += l.length * c.pps / sampleRate;
+    let k = Math.floor(this.ptAcc);
+    this.ptAcc -= k;
+    const F = Math.max(64, Math.round(c.pps / EDGE_FPS));
+    const amp = 32767 * c.size;
+    const ox = c.offX * 32767, oy = c.offY * 32767;
+    const sx = c.invX ? -1 : 1, sy = c.invY ? -1 : 1;
+    while (k-- > 0) {
+      if (!this.path || this.fi >= F) {
+        if (this.lastU === undefined) this.unitFromLast();
+        this.path = buildPath(this.edges?.() || [], F, this.lastU, this.lastV, this.path);
+        this.fi = 0;
+        this.edgeT += F / c.pps;
+      }
+      let a = this.path.xy[2 * this.fi], b = this.path.xy[2 * this.fi + 1];
+      a = a < -1 ? -1 : a > 1 ? 1 : a;
+      b = b < -1 ? -1 : b > 1 ? 1 : b;
+      this.lastU = a; this.lastV = b;
+      if (c.swap) { const t = a; a = b; b = t; }
+      this.hue = (this.edgeT * 0.15 + this.fi / F) % 1;
+      const lit = this.path.lit[this.fi] === 1;
+      this.fi++;
+      this.wasLit = lit;
       this.emit(clamp16(ox + sx * a * amp), clamp16(oy + sy * b * amp), lit);
     }
   }

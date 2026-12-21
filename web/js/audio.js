@@ -81,7 +81,8 @@ async function displayAudio(ac, surface) {
     throw new Error("dieser Browser kann keine Tab-/Bildschirm-Audioaufnahme (getDisplayMedia): Chrome oder Edge am Desktop verwenden");
   }
   const stream = await navigator.mediaDevices.getDisplayMedia({
-    // The picture is kept (2 fps, small) only for "Farbe vom Bildschirm".
+    // The picture is kept (2 fps, small) for "Farbe vom Bildschirm"; the laser's
+    // contour mode raises it to 30 fps while it draws (laser-edges.js).
     video: { displaySurface: surface, frameRate: 2, width: { max: 960 }, height: { max: 540 } },
     audio: { ...RAW_AUDIO, suppressLocalAudioPlayback: false },
     systemAudio: "include",

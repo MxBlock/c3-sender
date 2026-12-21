@@ -122,7 +122,7 @@ console.log("laser tests ok");
   const mags = Array.from(re, (v, i) => Math.hypot(v, im[i]));
   assert.equal(mags.indexOf(Math.max(...mags.slice(0, 32))), 5);
 
-  for (const [mode] of LASER_MODES.filter(([m]) => m !== "xy")) {
+  for (const [mode] of LASER_MODES.filter(([m]) => m !== "xy" && m !== "edges")) {   // edges: tests/edges.test.mjs
     const { laser, sent } = capture({ pps: 30000, ppp: 200, size: 0.6, mode, colorMode: mode === "hex" ? "rainbow" : "fixed" });
     laser.start();
     const sr = 48000, block = 128;

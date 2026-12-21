@@ -155,16 +155,27 @@ Früher ging der Laser auch über den Dongle per WLAN. Das ist entfernt, die Gr�
 |---|---|
 | `web/js/laser.js` | Umrechnung (lineare Interpolation, beliebige Abtastrate → Punkte/s), Anzeigemodi, ILW-Pakete, Dunkeltastung bei Stille, dunkler Vorlauf (Standard 40 ms) als Polster gegen Ruckler im Browser, Lebenszeichen |
 | `web/js/laser-shapes.js` | FFT, Formen (Spektrum, Puls-Hexagon, Lissajous) |
+| `web/js/laser-edges.js` | Modus „Konturen vom Bildschirm“: Bild → Umrisse (`traceContours`) → Laserbild (`buildPath`); `EdgeTracer` liest die Bildschirmaufnahme |
 | `web/js/boardusb.js` | `BoardLink`: Web Serial zum ILDAWave, HELLO-Prüfung, Frames; ein Rückstau über ~150 ms wird vom ältesten Ende her verworfen |
 | `web/js/analyzer-worklet.js` | zweiter Prozessor `xy-tap`: rohe Stereo-Blöcke (256 Samples), Mono wird auf beide Kanäle kopiert |
 | `tests/laser.test.mjs` | `node tests/laser.test.mjs`: Umrechnung, Pakete, Modi, Farben, ohne Pakete |
 | `tests/boardusb.test.mjs` | `node tests/boardusb.test.mjs`: Framing, HELLO, Laser mit Lebenszeichen, Rückstau (simuliertes Board) |
+| `tests/edges.test.mjs` | `node tests/edges.test.mjs`: Umrisse von Testbildern (Kreis, Figuren, Rand, Rauschen), Laserpfad (Punktzahl, Schrittweiten), Tempo |
 
 Panel **Laser** in der App: Board verbinden, Modus, Punkte/s, Größe, Verstärkung, Intensität, Versatz, Tauschen/Spiegeln, Farbe und Farbquelle, Mindesthelligkeit, LED-Verzögerung, Helligkeit, Dunkel-Schwelle und -Zeit, Vorlauf, Farbkalibrierung. Startet und stoppt mit dem Audio. Beim Stopp geht ILW `STOP` raus.
 
 **Warum ILW und nicht Ether Dream:** Ether Dream läuft über TCP mit einer Antwort pro Datenpaket. Das ILDAWave braucht dafür rund 30 ms pro Paket, und Clients wie Modulaser halten nur 1.799 Punkte vor. Also flackert und stockt es. ILW wird vom Sender getaktet.
 
 **Anzeigemodi** (Auswahl „Modus“): Oszilloskop XY (links = X, rechts = Y), Spektrum als Linie oder Kreis (32 Bänder von 40 Hz bis 16 kHz, logarithmisch relativ zum lautesten Band, schnell), Puls-Hexagon (Größe = Licht-Output, also synchron zu den LEDs) und Lissajous (Größe und Tempo folgen dem Licht-Output, ein Lichtblitz wechselt die Figur, sonst alle 8 s). Ohne laufende Licht-Berechnung folgen beide dem Bass-Schlag. „Intensität“ steuert, wie heftig die Musik die Formen bewegt. Jede Form ist eine geschlossene Bahn mit etwa 40 Bildern pro Sekunde. Zwischen zwei Bildern gibt es nur ein kurzes Gleiten am Übergang, keine Glättung. **Farbquelle:** feste Farbe, Regenbogen oder „wie die LEDs“: Der Laser bekommt dann genau die Farbe und Helligkeit, die gerade an die Art-Net-Knoten geht.
+
+**Konturen vom Bildschirm** (Modus „Konturen vom Bildschirm“, z. B. für Bad Apple): Statt der Musik zeichnet der Laser die Umrisse dessen, was die Bildschirm- oder Tab-Aufnahme zeigt. Eingang „Bildschirm“ oder „Tab“ wählen, das Video dort abspielen. Ablauf pro Videobild (bis 30/s, ~1–3 ms):
+
+1. Bild auf 192 Pixel Breite verkleinert, Graustufen, leicht weichgezeichnet.
+2. Schwelle nach Otsu: teilt das Bild in seinen hellen und dunklen Teil. Ein Schwarz-Weiß-Video wie Bad Apple teilt sich exakt; ein Bild fast ohne Kontrast (Überblendung, Fläche) gibt keine Linien.
+3. Marching Squares: die Grenzen zwischen hell und dunkel als zusammenhängende Linien (geschlossen, offen nur am Bildrand). Bewusst kein Kantenfilter wie Sobel/Canny: der liefert viele kurze Stücke, und jedes Stück kostet einen Dunkelsprung der Spiegel.
+4. Vereinfacht (Douglas-Peucker, 0,6 Pixel), Linien unter 10 Pixeln fallen weg, höchstens 80.
+
+Pro Laserbild (30/s, also Punkte/s ÷ 30 Punkte) fährt der Laser die Linien in kurzer Reihenfolge ab (immer die nächste; eine geschlossene Linie darf an jedem Punkt beginnen): dunkel hin (höchstens 0,1 der Bildbreite pro Punkt, mindestens 4 Punkte), 2 Punkte Beruhigen, dann die Linie hell mit einem Haltepunkt an jedem Ende. Kein heller Schritt wird länger als 0,05 der Bildbreite; was dafür nicht ins Punktbudget passt, fällt weg, kleinste Linien zuerst. Mehr Punkte/s bedeuten also mehr Details. Die Vorschau im Laser-Panel zeigt, was gezeichnet wird; die Statuszeile Linien, Bilder/s und Rechenzeit. Größe, Versatz, Spiegeln, Farbquelle und Farbkalibrierung gelten wie bei den anderen Modi. Anders als dort bleibt der Laser auch bei Stille an, solange es Konturen gibt (ein leises Video ist trotzdem ein Bild). Die Aufnahme läuft nur in diesem Modus mit 30 statt 2 Bildern/s.
 
 **Über Dongle und WLAN gemessen** (T-Dongle-S3 als AP, Board per WLAN, 8 s Kreis bei 30 kpps): 200 Punkte pro Paket → 0 Unterläufe. 128 Punkte → 1.216 bis 36.288 Unterläufe, 64 Punkte → Paketverlust. 255 Punkte (1.800 Byte) kommen nicht an: über der MTU, das Board setzt IP-Fragmente nicht zusammen. Deshalb Standard und Obergrenze 200.
 

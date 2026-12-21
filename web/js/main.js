@@ -21,6 +21,7 @@ import { Gateway, packet, wifiPacket, CMD } from "./gateway.js";
 import { LaserOut } from "./laser.js";
 import { BoardLink, boardPorts } from "./boardusb.js";
 import { LASER_MODES } from "./laser-shapes.js";
+import { EdgeTracer } from "./laser-edges.js";
 import { fileInfo, uploadFile } from "./files.js";
 import { flashAvailable, flashFirmware, latestFirmware, reportedVersion } from "./flash.js";
 import { APP_BUILD, BUILTIN_CALCS } from "./generated.js";
@@ -43,7 +44,10 @@ const gateway = new Gateway({ onMessage: onGatewayMessage, onState: onGatewaySta
 const devices = new Devices($("devices"), gateway);
 const serialRgb = new SerialRgb({ onState: onSerialState });
 // Laser: stereo audio as XY points, ILW straight over the ILDAWaveX16's USB-C.
+// Contour mode: the outlines of the screen capture instead of the audio.
+const edgeTracer = new EdgeTracer({ preview: $("laser-edge-preview") });
 const laser = new LaserOut({
+  edges: () => edgeTracer.lines,
   ledColor: () => light,
   hasLight: () => Boolean(engine.runner),
   send: (payload) => boardLink.connected && boardLink.send(payload),
@@ -105,6 +109,8 @@ const feed = new AudioFeed({
     setStatus($("input-status"), reason || "stopped", Boolean(reason));
     pushAll(0, 0, 0, 0, true);
     screenColor.detach();
+    edgeTracer.detach();
+    updateEdgeUi();
   },
 });
 
@@ -150,12 +156,14 @@ $("start-btn").addEventListener("click", async () => {
   }
   if (!feed.running) return;
   screenColor.attach(feed.input && feed.input.video);
+  edgeTracer.attach(feed.input && feed.input.video);
   engine.setSampleRate(feed.sampleRate);
   $("start-btn").textContent = "Stop";
   $("start-btn").classList.add("active");
   $("loop-btn").disabled = false;
   setStatus($("input-status"), `running · ${feed.sampleRate} Hz`);
   startLaser();
+  updateEdgeUi();
   if (inputSelect.value === "device") fillDevices(); // labels become available after permission
 });
 
@@ -958,6 +966,22 @@ function onBoardState(connected, reason) {
   }
 }
 
+function edgeStatus() {
+  const es = edgeTracer.stats;
+  const fps = es.frames - (edgeStatus.last ?? 0);
+  edgeStatus.last = es.frames;
+  if (!edgeTracer.track) return " · Konturen: kein Bild (Eingang „Bildschirm“ oder „Tab“)";
+  return ` · Konturen: ${es.lines} Linien, ${fps} Bilder/s, ${es.ms.toFixed(1)} ms`;
+}
+
+// Contour mode: the share runs at 30 fps only while the laser draws contours.
+function updateEdgeUi() {
+  const on = laser.cfg.mode === "edges";
+  $("laser-edge-row").hidden = !on;
+  edgeTracer.setActive(on && laser.cfg.enabled && feed.running);
+  if (on && feed.running && !edgeTracer.track) setStatus($("laser-status"), "Konturen brauchen den Eingang „Bildschirm“ oder „Tab“", true);
+}
+
 function updateBoardButton() {
   const btn = $("laser-usb-btn");
   btn.textContent = boardLink.connected ? `Board verbunden (${boardLink.info.fw || "?"}) · trennen` : "Board verbinden";
@@ -1003,7 +1027,7 @@ function initLaserUi() {
   $("laser-colorMode").addEventListener("change", (e) => laser.set("colorMode", e.target.value));
   for (const [v, label] of LASER_MODES) $("laser-mode").append(new Option(label, v));
   $("laser-mode").value = c.mode;
-  $("laser-mode").addEventListener("change", (e) => laser.set("mode", e.target.value));
+  $("laser-mode").addEventListener("change", (e) => { laser.set("mode", e.target.value); updateEdgeUi(); });
   $("laser-usb-btn").addEventListener("click", async () => {
     if (boardLink.port) { await boardLink.close(); return; }
     connectBoard({ pick: true });
@@ -1014,6 +1038,7 @@ function initLaserUi() {
     laser.set("enabled", e.target.checked);
     if (e.target.checked) startLaser();
     else { laser.stop(); setStatus($("laser-status"), "aus"); }
+    updateEdgeUi();
   });
   $("laser-pps").addEventListener("change", (e) => {
     const v = Math.max(1000, Math.min(100000, Math.round(+e.target.value / 100) * 100)) || 30000;
@@ -1040,6 +1065,7 @@ function initLaserUi() {
     const pts = st.points, blank = st.blanked;
     setStatus($("laser-status"),
       `${pts} Punkte/s` + (pts ? ` · ${Math.round(100 * blank / pts)} % dunkel` : "") +
+      (laser.cfg.mode === "edges" ? edgeStatus() : "") +
       (st.failed ? ` · ${st.failed} nicht gesendet (Board nicht verbunden)` : "") + (d ? ` · ${d} Pakete verworfen (USB-Stau)` : ""),
       Boolean(st.failed || d));
     st.points = 0; st.packets = 0; st.failed = 0; st.blanked = 0;

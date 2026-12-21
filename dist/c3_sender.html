@@ -294,6 +294,10 @@ input[type="file"] { font-size: 12px; color: var(--text-secondary); max-width: 2
       <label class="field">Punkte/s <input id="laser-pps" type="number" min="1000" max="100000" step="1000" style="width:6em"></label>
       <span class="status" id="laser-status"></span>
     </div>
+    <div class="row" id="laser-edge-row" hidden>
+      <canvas id="laser-edge-preview" width="384" height="288" style="max-width:384px;width:100%;background:#000;border-radius:4px"></canvas>
+      <span class="hint" id="laser-edge-hint">Konturen: zeichnet die Umrisse der Bildschirm- oder Tab-Aufnahme (Eingang &bdquo;Bildschirm&ldquo; oder &bdquo;Tab&ldquo;), z.&nbsp;B. ein Schwarz-Weiß-Video wie Bad Apple. Die Grenze zwischen hell und dunkel wird automatisch gewählt; je weniger Linien, desto ruhiger das Bild. Das Video läuft dafür mit 30 Bildern/s, die Vorschau zeigt, was der Laser zeichnet. Der Laser bleibt auch bei Stille an, solange es Konturen gibt.</span>
+    </div>
     <div class="row">
       <label class="field">Größe <input id="laser-size" type="range" min="0" max="1" step="0.01"></label>
       <label class="field">Verstärkung <input id="laser-gain" type="range" min="0.25" max="8" step="0.05"></label>
@@ -355,7 +359,7 @@ const BUILTIN_CALCS = {
  "rave": "// Flash on every onset, then fade out. The fade speed follows the averaged\n// loudness of the passage: loud passages fade faster, quiet ones slower.\n// Quiet passages are also pushed down by a gamma curve, so weak onsets vanish\n// instead of flickering. The fade runs after the gamma curve, so \"Decay\" is\n// the half-life you actually see.\n//\n// Rave version (hardtechno, hardstyle, hardcore): while a kick/bass is\n// running, the flash follows the kick instead of all onsets, so off-beat\n// hi-hats, claps and leads do not flash in between. In breakdowns without\n// bass it falls back to all onsets (melody, vocals, risers).\n// In this music \"bass is there\" and \"the mix is dense\" go together, so the\n// bass presence alone decides; no separate density measure needed.\n//\n// v2: the kick only GATES the onsets, it no longer replaces them. The flash\n// height still comes from the onset (which peaks at every kick anyway); the\n// kick only decides whether an onset may pass. v1 used the kick height itself,\n// which a first kick after silence (bass rising from 0) normalised to 1, so\n// every later kick showed as ~0.5 and was crushed further by gamma.\n\nconst BASS_LO = 30, BASS_HI = 150; // Hz, kick + bassline\nconst BASS_ATTACK_MS = 150;        // bass hit = bass rising above its last ~150 ms\nconst BASS_LEVEL_MS = 1000;        // smoothing for \"is there bass at all\"\nconst PROFILE_MS = 60000;          // half-life of the bass \"loud-part level\" (peak hold)\nconst GATE_HOLD_MS = 40;           // gate stays open this long after a kick (onset/kick timing jitter)\n\nexport const params = {\n  decay: {\n    label: \"Decay\", value: 200, min: 0, max: 1000, step: 10, unit: \"ms\",\n    hint: \"Visible half-life of the fade at medium averaged loudness. Loud passages fade up to 2x faster, quiet ones hold up to 2x longer.\",\n  },\n  energyAvg: {\n    label: \"Energy averaging\", value: 4000, min: 0, max: 8000, step: 250, unit: \"ms\",\n    hint: \"How slowly the loudness average (which drives fade speed and gamma) follows the music. Larger = steadier, a single loud hit barely moves it.\",\n  },\n  gamma: {\n    label: \"Gamma (quiet passages)\", value: 3.4, min: 1, max: 5, step: 0.1,\n    hint: \"flash ^ gamma. Slides from 1 (loud: linear, full spread) up to this value (quiet: weak onsets crushed).\",\n  },\n  bassFocus: {\n    label: \"Kick focus\", value: 0.8, min: 0, max: 1, step: 0.05,\n    hint: \"How hard onsets between kicks are suppressed while bass is running. 0 = all onsets (original), 1 = only onsets on a kick.\",\n  },\n  gateThr: {\n    label: \"Kick threshold\", value: 0.3, min: 0.05, max: 0.9, step: 0.05,\n    hint: \"Kick value (see plot) above which the gate opens fully. Lower = more onsets pass.\",\n  },\n  hue: { label: \"Hue\", value: 280, min: 0, max: 360, step: 1, unit: \"°\" },\n};\n\nexport function create({ lib }) {\n  const clamp01 = x => Math.min(1, Math.max(0, x));\n\n  const onset = lib.onset();         // 0..1, spikes when the spectrum suddenly grows\n  const loudness = lib.normalizer(); // rms relative to its own recent peak, 0..1\n  const average = lib.smoother();\n  const bassAvg = lib.smoother();\n  const bassHitNorm = lib.normalizer();\n  let light = 0;                     // already gamma-corrected (output space)\n  const gateHold = lib.follower(GATE_HOLD_MS);\n  let bassLvl = 0, bassPeak = 0;     // own smoothing from 0: a first transient cannot set the peak\n\n  return (frame, p) => {\n    const hit = onset(frame.mag);\n    const energy = loudness(frame.rms);\n\n    // Slow loudness average drives both gamma and fade speed.\n    const level = average(energy, Math.max(p.energyAvg, 1));\n    const gamma = lib.lerp(p.gamma, 1, level);\n\n    // Half-life factor 2x .. 1x .. 0.5x for level 0 .. 0.5 .. 1.\n    // Clamp to 1 ms so Decay = 0 means \"instant off\" instead of 0/0.\n    const halfLife = Math.max(p.decay * Math.pow(2, 1 - 2 * level), 1);\n\n    // -- kick: bass rising above its recent level -----------------------------\n    const bass = frame.band(BASS_LO, BASS_HI);\n    const kick = bassHitNorm(Math.max(0, bass - bassAvg(bass, BASS_ATTACK_MS)));\n\n    // -- is bass running? level relative to its loud-part level ---------------\n    bassLvl = bass + (bassLvl - bass) * lib.decay(BASS_LEVEL_MS);\n    bassPeak = Math.max(bassLvl, bassPeak * lib.decay(PROFILE_MS));\n    const bassThere = bassPeak > 0 ? clamp01((bassLvl / bassPeak - 0.15) / 0.35) : 0; // 0 below -16 dB, 1 from -6 dB\n\n    // -- gate: onsets pass on a kick, are damped between kicks ---------------\n    const gate = gateHold(clamp01(kick / Math.max(p.gateThr, 1e-3)));\n    const kickWeight = p.bassFocus * bassThere;\n    const trigger = hit * lib.lerp(1, gate, kickWeight);\n\n    light = Math.max(Math.pow(trigger, gamma), light * lib.decay(halfLife));\n\n    return {\n      light,\n      hue: p.hue,\n      plots: { onset: hit, kick, gate, \"bass there\": bassThere, \"energy avg\": level, trigger },\n    };\n  };\n}\n",
  "spectrum-color": "// Color from the spectrum: bass drives red, mids drive green, treble drives\n// blue. Shows how to return a direct { rgb } instead of brightness + hue.\n\nexport const params = {\n  lowMid:   { label: \"Bass / mid split\", value: 250, min: 60, max: 1000, step: 10, unit: \"Hz\" },\n  midHigh:  { label: \"Mid / treble split\", value: 2500, min: 500, max: 8000, step: 50, unit: \"Hz\" },\n  release:  { label: \"Release\", value: 120, min: 0, max: 1000, step: 10, unit: \"ms\" },\n  contrast: { label: \"Contrast\", value: 2, min: 0.5, max: 4, step: 0.1, hint: \"Exponent on each channel: higher = only the peaks light up.\" },\n};\n\nexport function create({ lib }) {\n  const channels = [0, 1, 2].map(() => ({ gain: lib.normalizer(8000), envelope: lib.follower() }));\n\n  return (frame, p) => {\n    const edges = [30, p.lowMid, p.midHigh, 12000];\n    const rgb = channels.map((c, i) => {\n      const level = c.gain(frame.band(edges[i], edges[i + 1]));\n      return Math.pow(c.envelope(level, p.release), p.contrast);\n    });\n    return { rgb, plots: { bass: rgb[0], mid: rgb[1], treble: rgb[2] } };\n  };\n}\n"
 };
-const APP_BUILD = {"date":"2026-12-21","hash":"6664d35"};
+const APP_BUILD = {"date":"2026-12-21","hash":"e211304"};
 
 return { WORKLET_SRC, BUILTIN_CALCS, APP_BUILD };
 })();
@@ -444,7 +448,8 @@ async function displayAudio(ac, surface) {
     throw new Error("dieser Browser kann keine Tab-/Bildschirm-Audioaufnahme (getDisplayMedia): Chrome oder Edge am Desktop verwenden");
   }
   const stream = await navigator.mediaDevices.getDisplayMedia({
-    // The picture is kept (2 fps, small) only for "Farbe vom Bildschirm".
+    // The picture is kept (2 fps, small) for "Farbe vom Bildschirm"; the laser's
+    // contour mode raises it to 30 fps while it draws (laser-edges.js).
     video: { displaySurface: surface, frameRate: 2, width: { max: 960 }, height: { max: 540 } },
     audio: { ...RAW_AUDIO, suppressLocalAudioPlayback: false },
     systemAudio: "include",
@@ -2347,6 +2352,7 @@ const LASER_MODES = [
   ["specCircle", "Spektrum als Kreis"],
   ["hex", "Puls-Hexagon (Licht-Output)"],
   ["lissajous", "Lissajous (tanzt zum Licht-Output)"],
+  ["edges", "Konturen vom Bildschirm (z. B. Bad Apple)"],
 ];
 
 const FFT_N = 1024;
@@ -2573,6 +2579,407 @@ function hsvRgb(h, s, v) {
 return { LASER_MODES, fft, resample, ShapeEngine, hsvRgb };
 })();
 
+// ===== laser-edges.js =====
+const __laser_edges = (() => {
+// Laser mode "Konturen vom Bildschirm": the outlines of the shared screen or
+// tab (e.g. a Bad Apple video) drawn by the laser.
+//
+//   video frame --> small grey image (192 px wide), lightly blurred
+//     --> threshold (Otsu: splits the picture into its dark and bright part;
+//         a black-and-white video like Bad Apple splits exactly)
+//     --> marching squares: the borders between dark and bright as
+//         connected lines (closed loops, open only at the picture's edge)
+//     --> simplified (Douglas-Peucker), tiny bits dropped
+//   laser frame --> buildPath(): the lines in a short travel order, each one
+//     reached by a dark jump, spread over a fixed number of points.
+//
+// Closed lines instead of a classic edge filter (Sobel/Canny): those give
+// many short pieces, and every piece costs a dark jump of the scanners.
+
+const GRID_W = 192;           // width of the analysed picture (height follows the aspect)
+const MIN_LEN_PX = 10;        // shorter lines are noise
+const SIMPLIFY_PX = 0.6;      // Douglas-Peucker tolerance
+const MAX_LINES = 80;
+
+// buildPath, in unit coordinates (-1..1 across the longer side)
+const JUMP_STEP = 0.1;        // dark travel: at most this far per point
+const JUMP_MIN = 4;           // ... and at least this many points
+const SETTLE_DARK = 2;        // dark points at the target, scanners settle
+const DWELL_LIT = 1;          // extra lit point at each end of a line (corners, blanking delay)
+const MAX_SPACING = 0.05;     // lit points at most this far apart, else small lines are dropped
+
+// --- picture -> lines ---------------------------------------------------------
+
+// Otsu's threshold of values 0..1 (256 bins); null for a flat picture.
+function otsu(v) {
+  const hist = new Float64Array(256);
+  for (let i = 0; i < v.length; i++) hist[Math.min(255, Math.max(0, Math.round(v[i] * 255)))]++;
+  const n = v.length;
+  let sum = 0;
+  for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sumB = 0, wB = 0, best = -1, thr = null;
+  for (let t = 0; t < 255; t++) {
+    wB += hist[t];
+    if (wB === 0) continue;
+    const wF = n - wB;
+    if (wF === 0) break;
+    sumB += t * hist[t];
+    const mB = sumB / wB, mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > best) { best = between; thr = (t + 0.5) / 255; }
+  }
+  // hardly any contrast: no lines (a fade, a flat colour)
+  if (best / (n * n) < 0.0015) return null;
+  return thr;
+}
+
+function blur3(v, w, h) {
+  const t = new Float32Array(v.length), o = new Float32Array(v.length);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      t[i] = (v[x > 0 ? i - 1 : i] + 2 * v[i] + v[x < w - 1 ? i + 1 : i]) / 4;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      o[i] = (t[y > 0 ? i - w : i] + 2 * t[i] + t[y < h - 1 ? i + w : i]) / 4;
+    }
+  }
+  return o;
+}
+
+function simplify(pts, eps) {
+  const n = pts.length / 2;
+  if (n < 3) return pts;
+  const keep = new Uint8Array(n);
+  keep[0] = keep[n - 1] = 1;
+  const stack = [[0, n - 1]];
+  const e2 = eps * eps;
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    const ax = pts[2 * a], ay = pts[2 * a + 1], bx = pts[2 * b], by = pts[2 * b + 1];
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+    let far = -1, fd = e2;
+    for (let i = a + 1; i < b; i++) {
+      const px = pts[2 * i] - ax, py = pts[2 * i + 1] - ay;
+      let d2;
+      if (L2 === 0) d2 = px * px + py * py;
+      else { const c = px * dy - py * dx; d2 = (c * c) / L2; }
+      if (d2 > fd) { fd = d2; far = i; }
+    }
+    if (far >= 0) { keep[far] = 1; stack.push([a, far], [far, b]); }
+  }
+  const out = [];
+  for (let i = 0; i < n; i++) if (keep[i]) out.push(pts[2 * i], pts[2 * i + 1]);
+  return Float32Array.from(out);
+}
+
+function polyLength(p) {
+  let L = 0;
+  for (let i = 2; i < p.length; i += 2) L += Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]);
+  return L;
+}
+
+// Grey values (0..1, row by row) -> lines in unit coordinates:
+// [{ pts: Float32Array [x, y, ...], closed, len }], longest first.
+function traceContours(grey, w, h, { threshold = null } = {}) {
+  const v = blur3(grey, w, h);
+  const T = threshold ?? otsu(v);
+  if (T === null) return [];
+  const H0 = h * (w - 1);                       // ids: horizontal grid edges, then vertical
+  const nE = H0 + (h - 1) * w;
+  const adj = new Int32Array(2 * nE).fill(-1);
+  const hId = (x, y) => y * (w - 1) + x;
+  const vId = (x, y) => H0 + y * w + x;
+  const link = (a, b) => {
+    adj[2 * a + (adj[2 * a] < 0 ? 0 : 1)] = b;
+    adj[2 * b + (adj[2 * b] < 0 ? 0 : 1)] = a;
+  };
+  for (let y = 0; y < h - 1; y++) {
+    for (let x = 0; x < w - 1; x++) {
+      const tl = v[y * w + x], tr = v[y * w + x + 1], br = v[(y + 1) * w + x + 1], bl = v[(y + 1) * w + x];
+      const c = (tl > T ? 8 : 0) | (tr > T ? 4 : 0) | (br > T ? 2 : 0) | (bl > T ? 1 : 0);
+      if (c === 0 || c === 15) continue;
+      const top = hId(x, y), bottom = hId(x, y + 1), left = vId(x, y), right = vId(x + 1, y);
+      switch (c) {
+        case 1: case 14: link(left, bottom); break;
+        case 2: case 13: link(bottom, right); break;
+        case 3: case 12: link(left, right); break;
+        case 4: case 11: link(top, right); break;
+        case 6: case 9: link(top, bottom); break;
+        case 7: case 8: link(left, top); break;
+        case 5: case 10: {
+          const centre = (tl + tr + br + bl) / 4 > T;
+          // the inside corners connect through the centre, or not
+          if ((c === 5) === centre) { link(left, top); link(bottom, right); }
+          else { link(top, right); link(left, bottom); }
+          break;
+        }
+      }
+    }
+  }
+  const pos = (e, out) => {
+    let x, y, a, b;
+    if (e < H0) { y = Math.floor(e / (w - 1)); x = e - y * (w - 1); a = v[y * w + x]; b = v[y * w + x + 1]; const t = (T - a) / (b - a); out.push(x + t, y); }
+    else { const k = e - H0; y = Math.floor(k / w); x = k - y * w; a = v[y * w + x]; b = v[(y + 1) * w + x]; const t = (T - a) / (b - a); out.push(x, y + t); }
+  };
+  const seen = new Uint8Array(nE);
+  const lines = [];
+  const walk = (start) => {
+    const raw = [];
+    let prev = -1, cur = start;
+    while (cur >= 0 && !seen[cur]) {
+      seen[cur] = 1;
+      pos(cur, raw);
+      const a = adj[2 * cur], b = adj[2 * cur + 1];
+      const next = a !== prev ? a : b;
+      prev = cur;
+      cur = next;
+    }
+    const closed = cur === start;
+    if (closed) raw.push(raw[0], raw[1]);
+    return { raw, closed };
+  };
+  // open lines first (they end at the picture's edge), then the loops
+  for (let pass = 0; pass < 2; pass++) {
+    for (let e = 0; e < nE; e++) {
+      if (seen[e] || adj[2 * e] < 0) continue;
+      if (pass === 0 && adj[2 * e + 1] >= 0) continue;
+      const { raw, closed } = walk(e);
+      if (raw.length < 6) continue;
+      const lenPx = polyLength(raw);
+      if (lenPx < MIN_LEN_PX) continue;
+      const s = simplify(Float32Array.from(raw), SIMPLIFY_PX);
+      // pixels -> unit coordinates, y up
+      const k = 2 / (Math.max(w, h) - 1), cx = (w - 1) / 2, cy = (h - 1) / 2;
+      const pts = new Float32Array(s.length);
+      for (let i = 0; i < s.length; i += 2) { pts[i] = (s[i] - cx) * k; pts[i + 1] = -(s[i + 1] - cy) * k; }
+      lines.push({ pts, closed, len: polyLength(pts) });
+    }
+  }
+  lines.sort((a, b) => b.len - a.len);
+  return lines.slice(0, MAX_LINES);
+}
+
+// --- lines -> one laser frame -----------------------------------------------
+
+function jumpPts(d) { return Math.max(JUMP_MIN, Math.ceil(d / JUMP_STEP)); }
+
+// Greedy travel order from (x, y): always the nearest line next. A closed line
+// may start at any of its points (rotated), an open one at either end.
+function order(lines, x, y) {
+  const left = lines.slice(), out = [];
+  while (left.length) {
+    let best = 0, bi = 0, bd = Infinity, rev = false;
+    for (let j = 0; j < left.length; j++) {
+      const p = left[j].pts, m = p.length / 2;
+      if (left[j].closed) {
+        for (let i = 0; i < m - 1; i++) {
+          const d = (p[2 * i] - x) ** 2 + (p[2 * i + 1] - y) ** 2;
+          if (d < bd) { bd = d; best = j; bi = i; rev = false; }
+        }
+      } else {
+        const d0 = (p[0] - x) ** 2 + (p[1] - y) ** 2, d1 = (p[2 * m - 2] - x) ** 2 + (p[2 * m - 1] - y) ** 2;
+        if (d0 < bd) { bd = d0; best = j; bi = 0; rev = false; }
+        if (d1 < bd) { bd = d1; best = j; bi = 0; rev = true; }
+      }
+    }
+    const l = left.splice(best, 1)[0];
+    let p = l.pts;
+    const m = p.length / 2;
+    if (l.closed && bi > 0) {                     // rotate: start at point bi, end there again
+      const r = new Float32Array(p.length);
+      for (let i = 0; i < m - 1; i++) { const s = (bi + i) % (m - 1); r[2 * i] = p[2 * s]; r[2 * i + 1] = p[2 * s + 1]; }
+      r[2 * m - 2] = r[0]; r[2 * m - 1] = r[1];
+      p = r;
+    } else if (rev) {
+      const r = new Float32Array(p.length);
+      for (let i = 0; i < m; i++) { r[2 * i] = p[2 * (m - 1 - i)]; r[2 * i + 1] = p[2 * (m - 1 - i) + 1]; }
+      p = r;
+    }
+    out.push({ pts: p, len: l.len });
+    x = p[p.length - 2]; y = p[p.length - 1];
+  }
+  return out;
+}
+
+// n points evenly along the polyline (first and last included)
+function resample(p, n, len, xy, lit, o) {
+  const m = p.length / 2;
+  let seg = 0, segStart = 0, segLen = Math.hypot(p[2] - p[0], p[3] - p[1]);
+  for (let k = 0; k < n; k++) {
+    const target = n === 1 ? 0 : (len * k) / (n - 1);
+    while (seg < m - 2 && segStart + segLen < target) {
+      segStart += segLen; seg++;
+      segLen = Math.hypot(p[2 * seg + 2] - p[2 * seg], p[2 * seg + 3] - p[2 * seg + 1]);
+    }
+    const t = segLen > 0 ? Math.min(1, Math.max(0, (target - segStart) / segLen)) : 0;
+    xy[2 * o] = p[2 * seg] + (p[2 * seg + 2] - p[2 * seg]) * t;
+    xy[2 * o + 1] = p[2 * seg + 1] + (p[2 * seg + 3] - p[2 * seg + 1]) * t;
+    lit[o++] = 1;
+  }
+  return o;
+}
+
+// Exactly F points: for every line a dark jump from where the beam is, a short
+// dark settle, then the line lit (with one dwell point at each end). Lines
+// that don't fit at MAX_SPACING are dropped, smallest first.
+function buildPath(lines, F, x0 = 0, y0 = 0, out = null) {
+  const xy = out?.xy?.length === 2 * F ? out.xy : new Float32Array(2 * F);
+  const lit = out?.lit?.length === F ? out.lit : new Uint8Array(F);
+  lit.fill(0);
+  let use = lines.slice().sort((a, b) => b.len - a.len);
+  // lit points a line needs so that no step is longer than MAX_SPACING
+  const need = (l) => Math.max(2, Math.ceil(l.len / MAX_SPACING) + 1);
+  let ord = [], P = 0, L = 0, N = 0;
+  while (use.length) {
+    ord = order(use, x0, y0);
+    let O = 0, x = x0, y = y0;
+    L = 0; N = 0;
+    for (const l of ord) {
+      O += jumpPts(Math.hypot(l.pts[0] - x, l.pts[1] - y)) + SETTLE_DARK + 2 * DWELL_LIT;
+      L += l.len; N += need(l);
+      x = l.pts[l.pts.length - 2]; y = l.pts[l.pts.length - 1];
+    }
+    P = F - O;
+    if (P >= N || (use.length === 1 && P >= 2)) break;
+    use.pop();
+    ord = [];
+  }
+  let o = 0, x = x0, y = y0;
+  if (ord.length && P >= 2) {
+    // lit points per line: what it needs, the rest shared by length
+    // (a single line that does not fit gets all there is)
+    const n = ord.length === 1 ? [P] : ord.map(need);
+    let spare = P - n.reduce((a, b) => a + b, 0);
+    if (spare > 0 && L > 0) {
+      const give = ord.map((l) => Math.floor((spare * l.len) / L));
+      give.forEach((g, i) => { n[i] += g; });
+      spare -= give.reduce((a, b) => a + b, 0);
+      for (let i = 0; spare > 0; i = (i + 1) % n.length) { n[i]++; spare--; }
+    }
+    ord.forEach((l, i) => {
+      const p = l.pts, J = jumpPts(Math.hypot(p[0] - x, p[1] - y));
+      for (let k = 1; k <= J; k++) { xy[2 * o] = x + ((p[0] - x) * k) / J; xy[2 * o + 1] = y + ((p[1] - y) * k) / J; o++; }
+      for (let k = 0; k < SETTLE_DARK; k++) { xy[2 * o] = p[0]; xy[2 * o + 1] = p[1]; o++; }
+      xy[2 * o] = p[0]; xy[2 * o + 1] = p[1]; lit[o++] = 1;
+      o = resample(p, n[i], l.len, xy, lit, o);
+      x = p[p.length - 2]; y = p[p.length - 1];
+      xy[2 * o] = x; xy[2 * o + 1] = y; lit[o++] = 1;
+    });
+  }
+  // rounding rest (or nothing to draw): dark, standing where the beam is
+  for (; o < F; o++) { xy[2 * o] = x; xy[2 * o + 1] = y; lit[o] = 0; }
+  return { xy, lit, lines: ord.length };
+}
+
+// --- screen capture -> lines (browser) -----------------------------------------
+
+// Reads the video track of the screen/tab share. With MediaStreamTrackProcessor
+// (Chrome/Edge) frames keep coming while this tab is in the background, when
+// timers are throttled; else a video element read on a timer.
+class EdgeTracer {
+  constructor({ preview = null } = {}) {
+    this.preview = preview;    // <canvas>: what is traced
+    this.lines = null;
+    this.track = null;
+    this.active = false;
+    this.stats = { frames: 0, lines: 0, ms: 0 };
+    this.lastAt = 0;
+    this.previewAt = 0;
+  }
+
+  attach(track) {
+    this.detach();
+    if (!track) return;
+    this.track = track;
+    if (typeof MediaStreamTrackProcessor === "function") {
+      const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+      this.reader = reader;
+      (async () => {
+        try {
+          for (;;) {
+            const { value: frame, done } = await reader.read();
+            if (done) break;
+            try { if (this.active) this.process(frame, frame.displayWidth, frame.displayHeight); } finally { frame.close(); }
+          }
+        } catch { /* track ended */ }
+      })();
+    } else {
+      const video = document.createElement("video");
+      video.muted = true; video.playsInline = true;
+      video.srcObject = new MediaStream([track]);
+      video.play().catch(() => {});
+      this.video = video;
+      this.timer = setInterval(() => { if (this.active && video.videoWidth) this.process(video, video.videoWidth, video.videoHeight); }, 33);
+    }
+    this.setActive(this.active);
+  }
+
+  detach() {
+    try { this.reader?.cancel(); } catch { /* gone */ }
+    this.reader = null;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    if (this.video) { this.video.srcObject = null; this.video = null; }
+    if (this.track && this.active) this.track.applyConstraints({ frameRate: 2 }).catch(() => {});
+    this.track = null;
+    this.lines = null;
+  }
+
+  // Only while the laser draws contours: then the share runs at 30 fps.
+  setActive(on) {
+    this.active = on;
+    if (!on) this.lines = null;
+    this.track?.applyConstraints({ frameRate: on ? 30 : 2 }).catch(() => {});
+  }
+
+  process(src, vw, vh) {
+    const now = performance.now();
+    if (now - this.lastAt < 25 || !vw || !vh) return;
+    this.lastAt = now;
+    const w = GRID_W, h = Math.max(8, Math.round((GRID_W * vh) / vw));
+    if (!this.canvas || this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(w, h) : Object.assign(document.createElement("canvas"), { width: w, height: h });
+      this.ctx = this.canvas.getContext("2d", { willReadFrequently: true });
+    }
+    this.ctx.drawImage(src, 0, 0, w, h);
+    const d = this.ctx.getImageData(0, 0, w, h).data;
+    const grey = new Float32Array(w * h);
+    for (let i = 0, j = 0; i < grey.length; i++, j += 4) grey[i] = (0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2]) / 255;
+    this.lines = traceContours(grey, w, h);
+    this.stats.frames++;
+    this.stats.lines = this.lines.length;
+    this.stats.ms = performance.now() - now;
+    if (this.preview && now - this.previewAt > 100) { this.previewAt = now; this.drawPreview(w, h); }
+  }
+
+  drawPreview(w, h) {
+    const p = this.preview;
+    if (!p || p.offsetParent === null) return;    // hidden
+    if (p.width !== w * 2 || p.height !== h * 2) { p.width = w * 2; p.height = h * 2; }
+    const c = p.getContext("2d");
+    c.fillStyle = "#000";
+    c.fillRect(0, 0, p.width, p.height);
+    c.strokeStyle = "#3f6";
+    c.lineWidth = 1.5;
+    const k = (Math.max(w, h) - 1) / 2 * 2;
+    for (const l of this.lines || []) {
+      c.beginPath();
+      for (let i = 0; i < l.pts.length; i += 2) {
+        const x = p.width / 2 + l.pts[i] * k, y = p.height / 2 - l.pts[i + 1] * k;
+        if (i) c.lineTo(x, y); else c.moveTo(x, y);
+      }
+      c.stroke();
+    }
+  }
+}
+
+return { otsu, traceContours, buildPath, EdgeTracer };
+})();
+
 // ===== laser.js =====
 const __laser = (() => {
 // Laser out: stereo audio as an XY picture on an ILDAWaveX16 laser DAC.
@@ -2596,9 +3003,11 @@ const __laser = (() => {
 
 const { store } = __store;
 const { ShapeEngine, hsvRgb } = __laser_shapes;
+const { buildPath } = __laser_edges;
 const MAX_PPP = 200;   // points per packet (small packets: low latency)
 const FRAME_FPS = 40;        // shape modes: frames per second
 const SEAM_GLIDE = 0.05;     // part of a frame used to glide from the end of the last one
+const EDGE_FPS = 30;         // contour mode: frames per second (more points per frame than the shapes)
 const DARK_MOVE_PTS = 12;
 
 const ILW = {
@@ -2678,7 +3087,9 @@ class LaserOut {
   // ledColor: () => ({ r, g, b }) 0..1, the colour going to the LEDs right now
   // hasLight: () => whether a light calculation is running (else the shapes
   // follow the bass instead of the light output)
-  constructor({ send, storage = store, ledColor = null, hasLight = null }) {
+  // edges: () => the lines of the screen capture right now (laser-edges.js), or null
+  constructor({ send, storage = store, ledColor = null, hasLight = null, edges = null }) {
+    this.edges = edges;
     this.ledColor = ledColor;
     this.hasLight = hasLight;
     this.send = send;
@@ -2696,7 +3107,7 @@ class LaserOut {
     this.storage.set("laser", this.cfg);
     if (this.running && key === "pps") this.sendConfig();
     // new picture: next frame at once, and the jump to it dark
-    if (key === "mode") { this.frame = null; this.lastU = undefined; this.wasLit = false; this.pos = 0; }
+    if (key === "mode") { this.frame = null; this.path = null; this.lastU = undefined; this.wasLit = false; this.pos = 0; }
   }
 
   resetStream() {
@@ -2716,6 +3127,8 @@ class LaserOut {
     this.shapes = new ShapeEngine();
     this.ptAcc = 0;          // shape modes: fractional points carried between blocks
     this.frame = null;
+    this.path = null;        // contour mode: the current frame (xy + lit)
+    this.edgeT = 0;
     this.fi = 0;
     this.hue = 0;
   }
@@ -2797,6 +3210,7 @@ class LaserOut {
   // is long at the point rate (the same pacing as XY), a new frame whenever
   // the current one is drawn.
   pushShape(l, r, sampleRate) {
+    if (this.cfg.mode === "edges") return this.pushEdges(l, r, sampleRate);
     const c = this.cfg, sh = this.shapes;
     sh.feed(l, r, sampleRate);
     this.ptAcc += l.length * c.pps / sampleRate;
@@ -2818,11 +3232,7 @@ class LaserOut {
         // The new frame may start a bit away from where the last one ended:
         // glide over the first part instead of jumping.
         // (After a mode switch or the lead-in: from the last DAC position.)
-        if (this.lastU === undefined) {
-          let u = amp ? (this.lastX - ox) / amp * sx : 0, v = amp ? (this.lastY - oy) / amp * sy : 0;
-          if (c.swap) { const t = u; u = v; v = t; }
-          this.lastU = Math.max(-1, Math.min(1, u)); this.lastV = Math.max(-1, Math.min(1, v));
-        }
+        if (this.lastU === undefined) this.unitFromLast();
         this.seamU = this.lastU - this.frame[0];
         this.seamV = this.lastV - this.frame[1];
       }
@@ -2838,6 +3248,47 @@ class LaserOut {
       if (lit && !this.wasLit) this.darkMove = DARK_MOVE_PTS;
       this.wasLit = lit;
       if (lit && this.darkMove > 0) { this.darkMove--; lit = false; }
+      this.emit(clamp16(ox + sx * a * amp), clamp16(oy + sy * b * amp), lit);
+    }
+  }
+
+  // Beam position (lastX/lastY, DAC units) in unit coordinates, before swap.
+  unitFromLast() {
+    const c = this.cfg, amp = 32767 * c.size;
+    const ox = c.offX * 32767, oy = c.offY * 32767;
+    let u = amp ? (this.lastX - ox) / amp * (c.invX ? -1 : 1) : 0, v = amp ? (this.lastY - oy) / amp * (c.invY ? -1 : 1) : 0;
+    if (c.swap) { const t = u; u = v; v = t; }
+    this.lastU = Math.max(-1, Math.min(1, u)); this.lastV = Math.max(-1, Math.min(1, v));
+  }
+
+  // Contour mode: the outlines of the screen capture. The path carries its own
+  // dark jumps, so no blanking by silence here (a quiet scene in a video is
+  // still a picture) and no extra dark move.
+  pushEdges(l, r, sampleRate) {
+    const c = this.cfg;
+    this.ptAcc += l.length * c.pps / sampleRate;
+    let k = Math.floor(this.ptAcc);
+    this.ptAcc -= k;
+    const F = Math.max(64, Math.round(c.pps / EDGE_FPS));
+    const amp = 32767 * c.size;
+    const ox = c.offX * 32767, oy = c.offY * 32767;
+    const sx = c.invX ? -1 : 1, sy = c.invY ? -1 : 1;
+    while (k-- > 0) {
+      if (!this.path || this.fi >= F) {
+        if (this.lastU === undefined) this.unitFromLast();
+        this.path = buildPath(this.edges?.() || [], F, this.lastU, this.lastV, this.path);
+        this.fi = 0;
+        this.edgeT += F / c.pps;
+      }
+      let a = this.path.xy[2 * this.fi], b = this.path.xy[2 * this.fi + 1];
+      a = a < -1 ? -1 : a > 1 ? 1 : a;
+      b = b < -1 ? -1 : b > 1 ? 1 : b;
+      this.lastU = a; this.lastV = b;
+      if (c.swap) { const t = a; a = b; b = t; }
+      this.hue = (this.edgeT * 0.15 + this.fi / F) % 1;
+      const lit = this.path.lit[this.fi] === 1;
+      this.fi++;
+      this.wasLit = lit;
       this.emit(clamp16(ox + sx * a * amp), clamp16(oy + sy * b * amp), lit);
     }
   }
@@ -3274,6 +3725,7 @@ const { Gateway, packet, wifiPacket, CMD } = __gateway;
 const { LaserOut } = __laser;
 const { BoardLink, boardPorts } = __boardusb;
 const { LASER_MODES } = __laser_shapes;
+const { EdgeTracer } = __laser_edges;
 const { fileInfo, uploadFile } = __files;
 const { flashAvailable, flashFirmware, latestFirmware, reportedVersion } = __flash;
 const { APP_BUILD, BUILTIN_CALCS } = __generated;
@@ -3295,7 +3747,10 @@ const gateway = new Gateway({ onMessage: onGatewayMessage, onState: onGatewaySta
 const devices = new Devices($("devices"), gateway);
 const serialRgb = new SerialRgb({ onState: onSerialState });
 // Laser: stereo audio as XY points, ILW straight over the ILDAWaveX16's USB-C.
+// Contour mode: the outlines of the screen capture instead of the audio.
+const edgeTracer = new EdgeTracer({ preview: $("laser-edge-preview") });
 const laser = new LaserOut({
+  edges: () => edgeTracer.lines,
   ledColor: () => light,
   hasLight: () => Boolean(engine.runner),
   send: (payload) => boardLink.connected && boardLink.send(payload),
@@ -3357,6 +3812,8 @@ const feed = new AudioFeed({
     setStatus($("input-status"), reason || "stopped", Boolean(reason));
     pushAll(0, 0, 0, 0, true);
     screenColor.detach();
+    edgeTracer.detach();
+    updateEdgeUi();
   },
 });
 
@@ -3402,12 +3859,14 @@ $("start-btn").addEventListener("click", async () => {
   }
   if (!feed.running) return;
   screenColor.attach(feed.input && feed.input.video);
+  edgeTracer.attach(feed.input && feed.input.video);
   engine.setSampleRate(feed.sampleRate);
   $("start-btn").textContent = "Stop";
   $("start-btn").classList.add("active");
   $("loop-btn").disabled = false;
   setStatus($("input-status"), `running · ${feed.sampleRate} Hz`);
   startLaser();
+  updateEdgeUi();
   if (inputSelect.value === "device") fillDevices(); // labels become available after permission
 });
 
@@ -4210,6 +4669,22 @@ function onBoardState(connected, reason) {
   }
 }
 
+function edgeStatus() {
+  const es = edgeTracer.stats;
+  const fps = es.frames - (edgeStatus.last ?? 0);
+  edgeStatus.last = es.frames;
+  if (!edgeTracer.track) return " · Konturen: kein Bild (Eingang „Bildschirm“ oder „Tab“)";
+  return ` · Konturen: ${es.lines} Linien, ${fps} Bilder/s, ${es.ms.toFixed(1)} ms`;
+}
+
+// Contour mode: the share runs at 30 fps only while the laser draws contours.
+function updateEdgeUi() {
+  const on = laser.cfg.mode === "edges";
+  $("laser-edge-row").hidden = !on;
+  edgeTracer.setActive(on && laser.cfg.enabled && feed.running);
+  if (on && feed.running && !edgeTracer.track) setStatus($("laser-status"), "Konturen brauchen den Eingang „Bildschirm“ oder „Tab“", true);
+}
+
 function updateBoardButton() {
   const btn = $("laser-usb-btn");
   btn.textContent = boardLink.connected ? `Board verbunden (${boardLink.info.fw || "?"}) · trennen` : "Board verbinden";
@@ -4255,7 +4730,7 @@ function initLaserUi() {
   $("laser-colorMode").addEventListener("change", (e) => laser.set("colorMode", e.target.value));
   for (const [v, label] of LASER_MODES) $("laser-mode").append(new Option(label, v));
   $("laser-mode").value = c.mode;
-  $("laser-mode").addEventListener("change", (e) => laser.set("mode", e.target.value));
+  $("laser-mode").addEventListener("change", (e) => { laser.set("mode", e.target.value); updateEdgeUi(); });
   $("laser-usb-btn").addEventListener("click", async () => {
     if (boardLink.port) { await boardLink.close(); return; }
     connectBoard({ pick: true });
@@ -4266,6 +4741,7 @@ function initLaserUi() {
     laser.set("enabled", e.target.checked);
     if (e.target.checked) startLaser();
     else { laser.stop(); setStatus($("laser-status"), "aus"); }
+    updateEdgeUi();
   });
   $("laser-pps").addEventListener("change", (e) => {
     const v = Math.max(1000, Math.min(100000, Math.round(+e.target.value / 100) * 100)) || 30000;
@@ -4292,6 +4768,7 @@ function initLaserUi() {
     const pts = st.points, blank = st.blanked;
     setStatus($("laser-status"),
       `${pts} Punkte/s` + (pts ? ` · ${Math.round(100 * blank / pts)} % dunkel` : "") +
+      (laser.cfg.mode === "edges" ? edgeStatus() : "") +
       (st.failed ? ` · ${st.failed} nicht gesendet (Board nicht verbunden)` : "") + (d ? ` · ${d} Pakete verworfen (USB-Stau)` : ""),
       Boolean(st.failed || d));
     st.points = 0; st.packets = 0; st.failed = 0; st.blanked = 0;

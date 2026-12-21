@@ -9,6 +9,7 @@ export const LASER_MODES = [
   ["specCircle", "Spektrum als Kreis"],
   ["hex", "Puls-Hexagon (Licht-Output)"],
   ["lissajous", "Lissajous (tanzt zum Licht-Output)"],
+  ["edges", "Konturen vom Bildschirm (z. B. Bad Apple)"],
 ];
 
 const FFT_N = 1024;
