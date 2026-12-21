@@ -23,7 +23,7 @@ Basis: `MxBlock/live-light` @ `9847886` (18.11.2026). `engine.js`, `calc.js`, `l
 | `tools/build.mjs` | `node tools/build.mjs` erzeugt `generated.js` und `dist/` neu (nur Node, keine Pakete) |
 | `tools/build_firmware.sh` | Firmware → `firmware/build/*.bin` (arduino-cli), Grundlage für den Browser-Flasher |
 | `.github/workflows/pages.yml` | `git push` → Firmware + App bauen → GitHub Pages |
-| `tests/browser.test.mjs` | E2E-Test mit simuliertem C3 (Mock-Serial, Testsignal) |
+| `tests/browser.test.mjs` | E2E-Test mit simuliertem C3 (Mock-Serial, Testsignal), auch der Laser über `0x0B` (CONFIG, POINTS ≤ 200, STOP) |
 | `tests/site.test.mjs` | Gehostete Version: installierbar, offline, Update-Angebot, esptool-js lädt |
 
 ## Inbetriebnahme

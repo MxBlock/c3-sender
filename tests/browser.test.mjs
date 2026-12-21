@@ -178,5 +178,39 @@ console.log("tinted lines:", tinted.length, tinted.slice(0, 3));
 assert.ok(tinted.length > 0, "light is on");
 assert.ok(tinted.every(([b, g, r]) => r < g * 0.25 && b > g * 0.8), "light has the screen hue (teal), not the calc hue");
 assert.equal(errors.length, 0, "no page errors");
+
+// Laser: ILW-UDP through the gateway (cmd 0x0B, firmware >= 13)
+await page.click("#start-btn");                               // stop the screen capture
+await page.evaluate(() => window.__emit('{"t":"hello","ver":14,"fw":"esp32s3-artnet-gw 14","board":"t-dongle-s3","mode":"ap","ssid":"ART-NET","ch":6,"ip":"192.168.4.1","wifi":true,"rgbled":true}\n'));
+await page.select("#input-select", "test");
+await page.$eval("#laser-ip", (el) => { el.value = "192.168.4.3"; el.dispatchEvent(new Event("change")); });
+await page.$eval("#laser-pps", (el) => { el.value = "20000"; el.dispatchEvent(new Event("change")); });
+await page.select("#laser-mode", "hex");
+await page.select("#laser-colorMode", "leds");
+await page.$eval("#laser-enabled", (el) => { el.checked = true; el.dispatchEvent(new Event("change")); });
+await page.evaluate(() => { window.__written.length = 0; });
+await page.click("#start-btn");
+await new Promise((r) => setTimeout(r, 2000));
+const laserStatus = await page.$eval("#laser-status", (el) => el.textContent);
+await page.click("#start-btn");                               // stop: the laser gets STOP
+await new Promise((r) => setTimeout(r, 300));
+const udp = [];
+let cur4 = [];
+for (const b of await page.evaluate(() => window.__written.slice())) {
+  if (b === 0) { const p = cobsDecode(cur4); if (p[0] === 11) udp.push(p); cur4 = []; } else cur4.push(b);
+}
+const ilw = udp.map((p) => ({ ip: p.slice(1, 5).join("."), port: p[5] | (p[6] << 8), d: p.slice(7, -1) }));
+const pts = ilw.filter((u) => u.d[1] === 2);
+const nPts = pts.reduce((n, u) => n + u.d[2], 0);
+const litPts = pts.flatMap((u) => Array.from({ length: u.d[2] }, (_, i) => u.d.slice(3 + 7 * i + 4, 3 + 7 * i + 7))).filter((c) => c.some((v) => v > 0)).length;
+console.log("laser:", { status: laserStatus, udp: udp.length, points: nPts, lit: litPts, first: ilw[0] && ilw[0].d.slice(0, 7), last: ilw.at(-1) && ilw.at(-1).d });
+assert.ok(ilw.every((u) => u.ip === "192.168.4.3" && u.port === 45457), "to the DAC's ILW port");
+assert.deepEqual(ilw[0].d.slice(0, 5), [0x49, 1, 1, 5, 3], "starts with CONFIG XYRGB8, output on + clear");
+assert.equal(ilw[0].d[5] | (ilw[0].d[6] << 8), 200, "rate 20000 pps");
+assert.ok(pts.every((u) => u.d[2] <= 200 && u.d.length === 3 + 7 * u.d[2]), "POINTS <= 200 per datagram, well formed");
+assert.ok(nPts > 25000 && nPts < 50000, "about the point rate for ~2 s (plus lead-in)");
+assert.ok(litPts > 1000, "the beam is on with the LED colour");
+assert.deepEqual(ilw.at(-1).d, [0x49, 3, 0], "ends with CONTROL STOP");
+assert.equal(errors.length, 0, "no page errors");
 await browser.close();
 console.log("OK");
