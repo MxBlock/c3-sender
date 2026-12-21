@@ -17,13 +17,17 @@ const GRID_W = 192;           // width of the analysed picture (height follows t
 const MIN_LEN_PX = 10;        // shorter lines are noise
 const SIMPLIFY_PX = 0.6;      // Douglas-Peucker tolerance
 const MAX_LINES = 80;
+const MOTION_W = 64;          // motion search: width of the small copy of the share
+const MOTION_DIFF = 0.06;     // a change this big (0..1) counts as movement
+const MOTION_KEEP_S = 6;      // how long movement keeps an area in the picture
 
 // buildPath, in unit coordinates (-1..1 across the longer side)
 const JUMP_STEP = 0.1;        // dark travel: at most this far per point
 const JUMP_MIN = 4;           // ... and at least this many points
 const SETTLE_DARK = 2;        // dark points at the target, scanners settle
 const DWELL_LIT = 1;          // extra lit point at each end of a line (corners, blanking delay)
-const MAX_SPACING = 0.05;     // lit points at most this far apart, else small lines are dropped
+const SPACING = 0.02;         // lit points this far apart (same brightness everywhere)
+const MAX_SPACING = 0.05;     // ... stretched up to this when the picture is busy, then small lines go
 
 // --- picture -> lines ---------------------------------------------------------
 
@@ -101,10 +105,13 @@ function polyLength(p) {
 
 // Grey values (0..1, row by row) -> lines in unit coordinates:
 // [{ pts: Float32Array [x, y, ...], closed, len }], longest first.
-export function traceContours(grey, w, h, { threshold = null } = {}) {
+// prev: the threshold of the frame before; the new one follows it gently
+// (a steady outline), except on a cut. The result carries .threshold.
+export function traceContours(grey, w, h, { threshold = null, prev = null } = {}) {
   const v = blur3(grey, w, h);
-  const T = threshold ?? otsu(v);
-  if (T === null) return [];
+  let T = threshold ?? otsu(v);
+  if (T === null) return Object.assign([], { threshold: null });
+  if (threshold === null && prev !== null && Math.abs(T - prev) < 0.15) T = prev + 0.2 * (T - prev);
   const H0 = h * (w - 1);                       // ids: horizontal grid edges, then vertical
   const nE = H0 + (h - 1) * w;
   const adj = new Int32Array(2 * nE).fill(-1);
@@ -177,7 +184,7 @@ export function traceContours(grey, w, h, { threshold = null } = {}) {
     }
   }
   lines.sort((a, b) => b.len - a.len);
-  return lines.slice(0, MAX_LINES);
+  return Object.assign(lines.slice(0, MAX_LINES), { threshold: T });
 }
 
 // --- lines -> one laser frame -----------------------------------------------
@@ -240,56 +247,84 @@ function resample(p, n, len, xy, lit, o) {
   return o;
 }
 
-// Exactly F points: for every line a dark jump from where the beam is, a short
-// dark settle, then the line lit (with one dwell point at each end). Lines
-// that don't fit at MAX_SPACING are dropped, smallest first.
-export function buildPath(lines, F, x0 = 0, y0 = 0, out = null) {
-  const xy = out?.xy?.length === 2 * F ? out.xy : new Float32Array(2 * F);
-  const lit = out?.lit?.length === F ? out.lit : new Uint8Array(F);
-  lit.fill(0);
+// One cycle of the laser picture, at most maxPts points, drawn again and again
+// until the next video frame brings new lines:
+//   for every line a dark jump from the end of the one before (the first from
+//   the end of the last: the cycle closes), a short dark settle, then the line
+//   lit with a dwell point at each end. A line that starts where the one
+//   before ended (a single closed outline) follows on without blanking.
+// Lit points sit SPACING apart, so a line is equally bright whatever else is
+// in the picture; a simple picture makes a short cycle, redrawn more often
+// (less flicker). Only when the lines don't fit in maxPts the spacing grows,
+// up to MAX_SPACING; then the smallest lines are dropped.
+// Returns { xy, lit, n, lines, entry, x, y }: play xy/lit[0..n) in a loop;
+// (x, y) is where line 0 starts, entry the index of its first settle point
+// (to come in from elsewhere: jump there dark, then play from entry).
+export function buildPath(lines, maxPts, x0 = 0, y0 = 0) {
   let use = lines.slice().sort((a, b) => b.len - a.len);
-  // lit points a line needs so that no step is longer than MAX_SPACING
-  const need = (l) => Math.max(2, Math.ceil(l.len / MAX_SPACING) + 1);
-  let ord = [], P = 0, L = 0, N = 0;
-  while (use.length) {
+  let ord = [], n = [], over = [], total = 0;
+  for (;;) {
     ord = order(use, x0, y0);
-    let O = 0, x = x0, y = y0;
-    L = 0; N = 0;
-    for (const l of ord) {
-      O += jumpPts(Math.hypot(l.pts[0] - x, l.pts[1] - y)) + SETTLE_DARK + 2 * DWELL_LIT;
-      L += l.len; N += need(l);
-      x = l.pts[l.pts.length - 2]; y = l.pts[l.pts.length - 1];
+    // overhead per line (jump from the previous end, cyclic)
+    over = ord.map((l, i) => {
+      const prev = ord[(i + ord.length - 1) % ord.length].pts;
+      const d = Math.hypot(l.pts[0] - prev[prev.length - 2], l.pts[1] - prev[prev.length - 1]);
+      return d < 1e-4 ? 0 : jumpPts(d) + SETTLE_DARK + 2 * DWELL_LIT;
+    });
+    const O = over.reduce((a, b) => a + b, 0);
+    const at = (sp) => ord.map((l) => Math.max(2, Math.ceil(l.len / sp) + 1));
+    n = at(SPACING);
+    total = O + n.reduce((a, b) => a + b, 0);
+    if (total > maxPts) {
+      const P = maxPts - O;
+      const nMax = at(MAX_SPACING), need = nMax.reduce((a, b) => a + b, 0);
+      if (P >= need || (use.length === 1 && P >= 2)) {
+        // stretch: share P by length, at least what MAX_SPACING needs
+        const L = ord.reduce((a, l) => a + l.len, 0);
+        n = use.length === 1 ? [P] : nMax.slice();
+        let spare = P - n.reduce((a, b) => a + b, 0);
+        if (spare > 0 && L > 0) {
+          ord.forEach((l, i) => { const g = Math.floor((spare * l.len) / L); n[i] += g; });
+          spare = P - n.reduce((a, b) => a + b, 0);
+          for (let i = 0; spare > 0; i = (i + 1) % n.length) { n[i]++; spare--; }
+        }
+        total = maxPts;
+      } else if (use.length > 1) { use.pop(); continue; }
+      else { ord = []; total = 0; }
     }
-    P = F - O;
-    if (P >= N || (use.length === 1 && P >= 2)) break;
-    use.pop();
-    ord = [];
+    break;
   }
-  let o = 0, x = x0, y = y0;
-  if (ord.length && P >= 2) {
-    // lit points per line: what it needs, the rest shared by length
-    // (a single line that does not fit gets all there is)
-    const n = ord.length === 1 ? [P] : ord.map(need);
-    let spare = P - n.reduce((a, b) => a + b, 0);
-    if (spare > 0 && L > 0) {
-      const give = ord.map((l) => Math.floor((spare * l.len) / L));
-      give.forEach((g, i) => { n[i] += g; });
-      spare -= give.reduce((a, b) => a + b, 0);
-      for (let i = 0; spare > 0; i = (i + 1) % n.length) { n[i]++; spare--; }
-    }
-    ord.forEach((l, i) => {
-      const p = l.pts, J = jumpPts(Math.hypot(p[0] - x, p[1] - y));
+  if (!ord.length) return { xy: new Float32Array(2).fill(0).map((_, i) => (i ? y0 : x0)), lit: new Uint8Array(1), n: 1, lines: 0, entry: 0, x: x0, y: y0 };
+  const xy = new Float32Array(2 * total), lit = new Uint8Array(total);
+  let o = 0, entry = 0;
+  const last = ord[ord.length - 1].pts;
+  let x = last[last.length - 2], y = last[last.length - 1];
+  ord.forEach((l, i) => {
+    const p = l.pts;
+    if (over[i]) {
+      const J = over[i] - SETTLE_DARK - 2 * DWELL_LIT;
       for (let k = 1; k <= J; k++) { xy[2 * o] = x + ((p[0] - x) * k) / J; xy[2 * o + 1] = y + ((p[1] - y) * k) / J; o++; }
+      if (i === 0) entry = o;
       for (let k = 0; k < SETTLE_DARK; k++) { xy[2 * o] = p[0]; xy[2 * o + 1] = p[1]; o++; }
       xy[2 * o] = p[0]; xy[2 * o + 1] = p[1]; lit[o++] = 1;
-      o = resample(p, n[i], l.len, xy, lit, o);
-      x = p[p.length - 2]; y = p[p.length - 1];
-      xy[2 * o] = x; xy[2 * o + 1] = y; lit[o++] = 1;
-    });
-  }
-  // rounding rest (or nothing to draw): dark, standing where the beam is
-  for (; o < F; o++) { xy[2 * o] = x; xy[2 * o + 1] = y; lit[o] = 0; }
-  return { xy, lit, lines: ord.length };
+    }
+    o = resample(p, n[i], l.len, xy, lit, o);
+    x = p[p.length - 2]; y = p[p.length - 1];
+    if (over[(i + 1) % ord.length]) { xy[2 * o] = x; xy[2 * o + 1] = y; lit[o++] = 1; }
+  });
+  // the stretch case may leave a point or two for rounding: dark, standing
+  for (; o < total; o++) { xy[2 * o] = x; xy[2 * o + 1] = y; }
+  return { xy, lit, n: total, lines: ord.length, entry, x: ord[0].pts[0], y: ord[0].pts[1] };
+}
+
+// Dark jump from (x, y) to (tx, ty) plus settle: points for coming into a new
+// picture from wherever the beam is.
+export function jumpIn(x, y, tx, ty) {
+  const d = Math.hypot(tx - x, ty - y);
+  if (d < 1e-4) return new Float32Array(0);
+  const J = jumpPts(d), out = new Float32Array(2 * J);
+  for (let k = 1; k <= J; k++) { out[2 * k - 2] = x + ((tx - x) * k) / J; out[2 * k - 1] = y + ((ty - y) * k) / J; }
+  return out;
 }
 
 // --- screen capture -> lines (browser) -----------------------------------------
@@ -356,21 +391,62 @@ export class EdgeTracer {
   process(src, vw, vh) {
     const now = performance.now();
     if (now - this.lastAt < 25 || !vw || !vh) return;
+    const dt = this.lastAt ? Math.min(1, (now - this.lastAt) / 1000) : 0;
     this.lastAt = now;
-    const w = GRID_W, h = Math.max(8, Math.round((GRID_W * vh) / vw));
+    const crop = this.motion(src, vw, vh, dt);
+    if (!crop) { this.lines = Object.assign([], { threshold: null }); this.stats.frames++; this.stats.lines = 0; this.stats.crop = null; return; }
+    const cw = crop.w * vw, ch = crop.h * vh;
+    const w = GRID_W, h = Math.max(8, Math.min(GRID_W * 2, Math.round((GRID_W * ch) / cw)));
     if (!this.canvas || this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(w, h) : Object.assign(document.createElement("canvas"), { width: w, height: h });
       this.ctx = this.canvas.getContext("2d", { willReadFrequently: true });
     }
-    this.ctx.drawImage(src, 0, 0, w, h);
+    this.ctx.drawImage(src, crop.x * vw, crop.y * vh, cw, ch, 0, 0, w, h);
     const d = this.ctx.getImageData(0, 0, w, h).data;
     const grey = new Float32Array(w * h);
     for (let i = 0, j = 0; i < grey.length; i++, j += 4) grey[i] = (0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2]) / 255;
-    this.lines = traceContours(grey, w, h);
+    this.lines = traceContours(grey, w, h, { prev: this.lines?.threshold ?? null });
+    this.stats.crop = crop;
     this.stats.frames++;
     this.stats.lines = this.lines.length;
     this.stats.ms = performance.now() - now;
     if (this.preview && now - this.previewAt > 100) { this.previewAt = now; this.drawPreview(w, h); }
+  }
+
+  // Where the picture moves: a small copy of the whole share, compared with
+  // the frame before. Only that part (the video) is traced, zoomed to fill the
+  // laser picture; everything around it (player, page, black bars) never
+  // moves and so is never drawn. Movement is remembered for MOTION_KEEP_S, so
+  // a still scene stays; nothing has moved yet -> nothing to draw.
+  motion(src, vw, vh, dt) {
+    const w = MOTION_W, h = Math.max(4, Math.round((MOTION_W * vh) / vw));
+    if (!this.mCanvas || this.mCanvas.width !== w || this.mCanvas.height !== h) {
+      this.mCanvas = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(w, h) : Object.assign(document.createElement("canvas"), { width: w, height: h });
+      this.mCtx = this.mCanvas.getContext("2d", { willReadFrequently: true });
+      this.mPrev = null;
+      this.act = new Float32Array(w * h);
+    }
+    this.mCtx.drawImage(src, 0, 0, w, h);
+    const d = this.mCtx.getImageData(0, 0, w, h).data;
+    const g = new Float32Array(w * h);
+    for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = (d[j] + d[j + 1] + d[j + 2]) / 765;
+    const decay = Math.exp(-dt / MOTION_KEEP_S);
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        let a = this.act[i] * decay;
+        if (this.mPrev && Math.abs(g[i] - this.mPrev[i]) > MOTION_DIFF) a = 1;
+        this.act[i] = a;
+        if (a > 0.05) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      }
+    }
+    this.mPrev = g;
+    if (x1 < 0 || (x1 - x0 + 1) * (y1 - y0 + 1) < 6) return null;
+    // a cell inwards on each side: the edge of the moving area itself is
+    // where the video meets the still page, not part of the picture
+    const ix = (x1 - x0 > 4 ? 0.6 : 0), iy = (y1 - y0 > 4 ? 0.6 : 0);
+    return { x: (x0 + ix) / w, y: (y0 + iy) / h, w: (x1 - x0 + 1 - 2 * ix) / w, h: (y1 - y0 + 1 - 2 * iy) / h };
   }
 
   drawPreview(w, h) {

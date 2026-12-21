@@ -57,10 +57,17 @@ await page.evaluateOnNewDocument(() => {
     const src = ac.createBufferSource(); src.buffer = buf; src.loop = true; src.connect(dst); src.start();
     const cv = document.createElement("canvas"); cv.width = 320; cv.height = 180;
     const c = cv.getContext("2d");
-    // window.__figure: a white figure on black instead (Bad Apple style, for the contour mode)
+    // window.__figure: a page with a still white button, and in it a "video"
+    // (black, x 70..310): a white disk and a bar moving (Bad Apple style, for the contour mode)
     const paint = () => {
-      c.fillStyle = window.__figure ? "#000" : "rgb(20,150,140)"; c.fillRect(0, 0, 320, 180);
-      if (window.__figure) { c.fillStyle = "#fff"; c.beginPath(); c.arc(110, 90, 50, 0, 2 * Math.PI); c.fill(); c.fillRect(200, 40, 60, 100); }
+      c.fillStyle = window.__figure ? "#777" : "rgb(20,150,140)"; c.fillRect(0, 0, 320, 180);
+      if (window.__figure) {
+        const t = performance.now() / 1000;
+        c.fillStyle = "#fff"; c.fillRect(8, 20, 50, 24);
+        c.fillStyle = "#000"; c.fillRect(70, 10, 240, 160);
+        c.fillStyle = "#fff"; c.beginPath(); c.arc(130 + 15 * Math.sin(t * 3), 90, 35, 0, 2 * Math.PI); c.fill();
+        c.fillRect(220, 40 + 15 * Math.sin(t * 2), 40, 80);
+      }
     };
     paint(); setInterval(paint, 100);
     const video = cv.captureStream(10).getVideoTracks()[0];
@@ -268,7 +275,8 @@ const preview = await page.$eval("#laser-edge-preview", (cv) => {
 console.log("contours:", { status: edgeStatus, points: epts.length, lit: elit.length, previewPixels: preview });
 assert.match(edgeStatus, /Konturen: 2 Linien/, "two outlines traced");
 assert.ok(elit.length > epts.length * 0.7, "the outlines are drawn lit");
-// lit points sit on the left disk (centre ~ x -0.39 of the width) or the right rectangle
+// only the moving part is traced, zoomed: both figures, left and right; the
+// still button and the border of the black video area are not drawn (else 3-4 lines)
 assert.ok(elit.some((q) => q.x < -5000) && elit.some((q) => q.x > 5000), "both figures");
 assert.ok(preview > 200, "preview shows the traced lines");
 assert.equal(errors.length, 0, "no page errors");

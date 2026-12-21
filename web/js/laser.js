@@ -20,12 +20,12 @@
 import { store } from "./store.js";
 
 import { ShapeEngine, hsvRgb } from "./laser-shapes.js";
-import { buildPath } from "./laser-edges.js";
+import { buildPath, jumpIn } from "./laser-edges.js";
 
 export const MAX_PPP = 200;   // points per packet (small packets: low latency)
 const FRAME_FPS = 40;        // shape modes: frames per second
 const SEAM_GLIDE = 0.05;     // part of a frame used to glide from the end of the last one
-const EDGE_FPS = 30;         // contour mode: frames per second (more points per frame than the shapes)
+const EDGE_MIN_HZ = 40;      // contour mode: a busy picture is still redrawn this often (simple ones more often)
 const DARK_MOVE_PTS = 12;
 
 export const ILW = {
@@ -125,7 +125,7 @@ export class LaserOut {
     this.storage.set("laser", this.cfg);
     if (this.running && key === "pps") this.sendConfig();
     // new picture: next frame at once, and the jump to it dark
-    if (key === "mode") { this.frame = null; this.path = null; this.lastU = undefined; this.wasLit = false; this.pos = 0; }
+    if (key === "mode") { this.frame = null; this.path = null; this.lead = null; this.lastU = undefined; this.wasLit = false; this.pos = 0; }
   }
 
   resetStream() {
@@ -145,7 +145,8 @@ export class LaserOut {
     this.shapes = new ShapeEngine();
     this.ptAcc = 0;          // shape modes: fractional points carried between blocks
     this.frame = null;
-    this.path = null;        // contour mode: the current frame (xy + lit)
+    this.path = null;        // contour mode: the current picture (buildPath)
+    this.lead = null;        // ... and the dark jump into it
     this.edgeT = 0;
     this.fi = 0;
     this.hue = 0;
@@ -279,36 +280,62 @@ export class LaserOut {
     this.lastU = Math.max(-1, Math.min(1, u)); this.lastV = Math.max(-1, Math.min(1, v));
   }
 
-  // Contour mode: the outlines of the screen capture. The path carries its own
-  // dark jumps, so no blanking by silence here (a quiet scene in a video is
-  // still a picture) and no extra dark move.
+  // Contour mode: the outlines of the screen capture. The picture (one cycle
+  // of buildPath) is drawn again and again, unchanged, until the tracer has a
+  // new video frame; the switch happens only at the end of a cycle, coming in
+  // dark. The path carries its own dark jumps, so no blanking by silence here
+  // (a quiet scene in a video is still a picture).
   pushEdges(l, r, sampleRate) {
     const c = this.cfg;
     this.ptAcc += l.length * c.pps / sampleRate;
     let k = Math.floor(this.ptAcc);
     this.ptAcc -= k;
-    const F = Math.max(64, Math.round(c.pps / EDGE_FPS));
+    const maxPts = Math.max(64, Math.round(c.pps / EDGE_MIN_HZ));
     const amp = 32767 * c.size;
     const ox = c.offX * 32767, oy = c.offY * 32767;
     const sx = c.invX ? -1 : 1, sy = c.invY ? -1 : 1;
     while (k-- > 0) {
-      if (!this.path || this.fi >= F) {
-        if (this.lastU === undefined) this.unitFromLast();
-        this.path = buildPath(this.edges?.() || [], F, this.lastU, this.lastV, this.path);
-        this.fi = 0;
-        this.edgeT += F / c.pps;
+      if (this.lead && this.li < this.lead.length / 2) {
+        // coming in to a new picture: dark
+        const a = this.lead[2 * this.li], b = this.lead[2 * this.li + 1];
+        this.li++;
+        this.edgeOut(a, b, false, amp, ox, oy, sx, sy);
+        continue;
       }
-      let a = this.path.xy[2 * this.fi], b = this.path.xy[2 * this.fi + 1];
-      a = a < -1 ? -1 : a > 1 ? 1 : a;
-      b = b < -1 ? -1 : b > 1 ? 1 : b;
-      this.lastU = a; this.lastV = b;
-      if (c.swap) { const t = a; a = b; b = t; }
-      this.hue = (this.edgeT * 0.15 + this.fi / F) % 1;
+      if (!this.path || this.fi >= this.path.n) {
+        const lines = this.edges?.() || null;
+        if (!this.path || lines !== this.edgeLines || this.edgeMax !== maxPts) {
+          if (this.lastU === undefined) this.unitFromLast();
+          // order from where the last picture started: a similar order, steady
+          const sx0 = this.path ? this.path.x : this.lastU, sy0 = this.path ? this.path.y : this.lastV;
+          this.path = buildPath(lines || [], maxPts, sx0, sy0);
+          this.edgeLines = lines; this.edgeMax = maxPts;
+          this.lead = jumpIn(this.lastU, this.lastV, this.path.x, this.path.y);
+          this.li = 0;
+          this.fi = this.path.entry;
+          this.cycles = 0;
+          if (this.lead.length) { k++; continue; }
+        } else {
+          this.fi = 0;
+          this.cycles++;
+        }
+        this.edgeT += this.path.n / c.pps;
+      }
+      const a = this.path.xy[2 * this.fi], b = this.path.xy[2 * this.fi + 1];
       const lit = this.path.lit[this.fi] === 1;
+      this.hue = (this.edgeT * 0.15 + this.fi / this.path.n) % 1;
       this.fi++;
-      this.wasLit = lit;
-      this.emit(clamp16(ox + sx * a * amp), clamp16(oy + sy * b * amp), lit);
+      this.edgeOut(a, b, lit, amp, ox, oy, sx, sy);
     }
+  }
+
+  edgeOut(a, b, lit, amp, ox, oy, sx, sy) {
+    a = a < -1 ? -1 : a > 1 ? 1 : a;
+    b = b < -1 ? -1 : b > 1 ? 1 : b;
+    this.lastU = a; this.lastV = b;
+    if (this.cfg.swap) { const t = a; a = b; b = t; }
+    this.wasLit = lit;
+    this.emit(clamp16(ox + sx * a * amp), clamp16(oy + sy * b * amp), lit);
   }
 
   emit(x, y, lit) {
