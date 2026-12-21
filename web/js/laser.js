@@ -18,6 +18,7 @@
 import { store } from "./store.js";
 
 export const MAX_PPP = 200;
+const DARK_MOVE_PTS = 12;
 
 export const ILW = {
   MAGIC: 0x49,
@@ -39,13 +40,15 @@ export const LASER_DEFAULTS = {
                      // 1500-byte WLAN MTU (7 B/point -> <= 209), the DAC drops fragments
   size: 0.5,         // 0..1 of the full DAC range
   gain: 1,           // input gain before size
+  auto: true,        // auto level: scale the recent peak of the input to `size`
   offX: 0, offY: 0,  // -1..1 of the full range
   swap: false, invX: false, invY: false,
   color: "#00ff00",
   bright: 1,         // 0..1
   blank: 0.02,       // input level (0..1) below which the beam goes dark
   holdMs: 150,       // ... after this long
-  leadMs: 60,        // blanked points sent ahead at start: margin against browser hiccups
+  leadMs: 40,        // blanked points sent ahead at start: margin against WLAN/browser
+                     // hiccups, and at the same time the constant delay of the picture
 };
 
 export function configPacket(pps, flags = ILW.CFG_OUTPUT_ENABLE | ILW.CFG_CLEAR_BUFFER) {
@@ -115,6 +118,9 @@ export class LaserOut {
     this.rgb = new Uint8Array(3 * 255);
     this.lastX = 0;
     this.lastY = 0;
+    this.env = 0;            // peak envelope of the input (auto level)
+    this.wasLit = false;
+    this.darkMove = 0;       // points still to send dark after the beam comes back
   }
 
   get ip() { return parseIp(this.cfg.ip); }
@@ -154,7 +160,15 @@ export class LaserOut {
     if (!this.running || l.length === 0) return;
     const c = this.cfg;
     const step = sampleRate / c.pps;              // input samples per point
-    const amp = 32767 * c.size * c.gain;
+    let peak = 0;
+    for (let i = 0; i < l.length; i++) {
+      const v = Math.max(Math.abs(l[i]), Math.abs(r[i]));
+      if (v > peak) peak = v;
+    }
+    // Peak envelope: follows a rise at once, falls with ~3 s time constant.
+    this.env = peak > this.env ? peak : this.env * Math.exp(-l.length / sampleRate / 3);
+    const norm = c.auto ? 1 / Math.max(this.env, 0.02) : 1;
+    const amp = 32767 * c.size * c.gain * norm;
     const ox = c.offX * 32767, oy = c.offY * 32767;
     const sx = c.invX ? -1 : 1, sy = c.invY ? -1 : 1;
     const holdPts = Math.round(c.pps * c.holdMs / 1000);
@@ -171,7 +185,12 @@ export class LaserOut {
       if (c.swap) { const t = a; a = b; b = t; }
       const level = Math.max(Math.abs(a), Math.abs(b));
       this.quietPts = level < c.blank ? this.quietPts + 1 : 0;
-      const lit = this.quietPts < holdPts;
+      let lit = this.quietPts < holdPts;
+      // The beam comes back somewhere else: first points dark, so the jump
+      // from the old position is not drawn as a line.
+      if (lit && !this.wasLit) this.darkMove = DARK_MOVE_PTS;
+      this.wasLit = lit;
+      if (lit && this.darkMove > 0) { this.darkMove--; lit = false; }
       this.emit(clamp16(ox + sx * a * amp), clamp16(oy + sy * b * amp), lit);
       pos += step;
     }

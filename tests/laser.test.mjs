@@ -9,7 +9,7 @@ const mem = { data: {}, get(k, f) { return k in this.data ? this.data[k] : f; },
 function capture(cfg = {}) {
   const sent = [];
   const laser = new LaserOut({ send: (ip, port, p) => { sent.push({ ip, port, p }); return true; }, storage: mem });
-  Object.assign(laser.cfg, { leadMs: 0, ...cfg });
+  Object.assign(laser.cfg, { leadMs: 0, auto: false, ...cfg });
   return { laser, sent };
 }
 const points = (sent) => sent.filter((s) => s.p[1] === ILW.POINTS);
@@ -89,12 +89,31 @@ assert.equal(parseIp("1.2.3.256"), null);
   laser.push(new Float32Array(48000 * 0.3), new Float32Array(48000 * 0.3), 48000); // 300 ms silence
   laser.flush();
   const all = points(sent).flatMap((s) => Array.from({ length: s.p[2] }, (_, i) => pt(s.p, i)));
-  const firstDark = all.findIndex((q) => q.g === 0);
+  // first 12 points dark (jump from the centre), then lit until the hold runs out
+  assert.ok(all.slice(0, 12).every((q) => q.g === 0) && all[12].g === 255);
+  const firstDark = all.findIndex((q, i) => i >= 12 && q.g === 0);
   assert.ok(Math.abs(firstDark - 1000) <= 2, "dark after 100 ms: " + firstDark);
   assert.ok(all.slice(firstDark).every((q) => q.g === 0));
-  laser.push(new Float32Array(48).fill(0.5), new Float32Array(48).fill(0.5), 48000);
+  const before = all.length;
+  laser.push(new Float32Array(480).fill(0.5), new Float32Array(480).fill(0.5), 48000);
   laser.flush();
-  assert.equal(pt(points(sent).at(-1).p, 0).g, 255);
+  const after = points(sent).flatMap((s) => Array.from({ length: s.p[2] }, (_, i) => pt(s.p, i))).slice(before);
+  // the jump back is made dark (12 points), then the beam is on again
+  assert.ok(after.slice(0, 12).every((q) => q.g === 0), "jump dark");
+  assert.ok(after.slice(12).every((q) => q.g === 255), "lit after the jump");
+}
+
+// Auto level: quiet input (peak 0.1) is drawn at full `size`
+{
+  const { laser, sent } = capture({ pps: 48000, ppp: 100, size: 0.8, auto: true });
+  laser.start();
+  const l = new Float32Array(4800), r = new Float32Array(4800);
+  for (let i = 0; i < l.length; i++) { l[i] = 0.1 * Math.sin(2 * Math.PI * i / 480); r[i] = 0.1 * Math.cos(2 * Math.PI * i / 480); }
+  laser.push(l, r, 48000);
+  laser.flush();
+  const all = points(sent).flatMap((s) => Array.from({ length: s.p[2] }, (_, i) => pt(s.p, i)));
+  const rad = Math.max(...all.map((q) => Math.hypot(q.x, q.y)));
+  assert.ok(Math.abs(rad - 0.8 * 32767) < 0.8 * 32767 * 0.02, "auto radius " + rad);
 }
 
 // Lead-in: blanked centre points before the audio

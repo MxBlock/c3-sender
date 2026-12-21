@@ -649,7 +649,7 @@ function onGatewayMessage(msg) {
     case "gw": {
       const s = gateway.stats;
       $("gw-live").textContent = `Gateway: ${msg.in} Pakete/s von USB, ${msg.out} Art-Net/s gesendet` +
-        (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
+        (msg.err ? `, ${msg.err} Sendefehler` : "") + (msg.udp != null ? `, ${msg.udp} Laser-UDP/s` + (msg.udperr ? ` (${msg.udperr} Fehler)` : "") : "") + (msg.bad ? `, ${msg.bad} kaputte Frames` : "") +
         (msg.nonode ? `, ${msg.nonode} per Broadcast (noch kein Knoten gefunden)` : "") +
         (msg.nodes != null ? `, ${msg.nodes} Knoten` : "") +
         `, ${msg.sta} WLAN-Client(s)` + (msg.ips ? ` (${msg.ips})` : "") + `, längste Loop ${msg.loop} µs` + (msg.rssi ? `, RSSI ${msg.rssi} dBm` : "");
@@ -939,9 +939,10 @@ function initLaserUi() {
   $("laser-ip").value = c.ip;
   $("laser-pps").value = c.pps;
   $("laser-holdMs").value = c.holdMs;
+  $("laser-leadMs").value = c.leadMs;
   $("laser-color").value = c.color;
   for (const k of nums) $("laser-" + k).value = c[k];
-  for (const k of ["swap", "invX", "invY"]) $("laser-" + k).checked = c[k];
+  for (const k of ["swap", "invX", "invY", "auto"]) $("laser-" + k).checked = c[k];
 
   $("laser-enabled").addEventListener("change", (e) => {
     laser.set("enabled", e.target.checked);
@@ -960,6 +961,11 @@ function initLaserUi() {
     e.target.value = v;
     laser.set("pps", v);
   });
+  $("laser-leadMs").addEventListener("change", (e) => {
+    const v = Math.max(0, Math.min(300, Math.round(+e.target.value) || 0));
+    e.target.value = v;
+    laser.set("leadMs", v);
+  });
   $("laser-holdMs").addEventListener("change", (e) => {
     const v = Math.max(10, Math.min(2000, +e.target.value | 0)) || 150;
     e.target.value = v;
@@ -967,7 +973,7 @@ function initLaserUi() {
   });
   $("laser-color").addEventListener("input", (e) => laser.set("color", e.target.value));
   for (const k of nums) $("laser-" + k).addEventListener("input", (e) => laser.set(k, +e.target.value));
-  for (const k of ["swap", "invX", "invY"]) $("laser-" + k).addEventListener("change", (e) => laser.set(k, e.target.checked));
+  for (const k of ["swap", "invX", "invY", "auto"]) $("laser-" + k).addEventListener("change", (e) => laser.set(k, e.target.checked));
 
   setInterval(() => {
     if (!laser.running) return;
