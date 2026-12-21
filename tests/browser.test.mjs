@@ -273,7 +273,7 @@ const preview = await page.$eval("#laser-edge-preview", (cv) => {
   return green;
 });
 console.log("contours:", { status: edgeStatus, points: epts.length, lit: elit.length, previewPixels: preview });
-assert.match(edgeStatus, /Konturen: 2 Linien/, "two outlines traced");
+assert.match(edgeStatus, /Edge Detection: 2 Linien/, "two outlines traced");
 assert.ok(elit.length > epts.length * 0.7, "the outlines are drawn lit");
 // only the moving part is traced, zoomed: both figures, left and right; the
 // still button and the border of the black video area are not drawn (else 3-4 lines)

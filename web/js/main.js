@@ -970,8 +970,8 @@ function edgeStatus() {
   const es = edgeTracer.stats;
   const fps = es.frames - (edgeStatus.last ?? 0);
   edgeStatus.last = es.frames;
-  if (!edgeTracer.track) return " · Konturen: kein Bild (Eingang „Bildschirm“ oder „Tab“)";
-  return ` · Konturen: ${es.lines} Linien, ${fps} Bilder/s, ${es.ms.toFixed(1)} ms`;
+  if (!edgeTracer.track) return " · Edge Detection: kein Bild (Eingang „Bildschirm“ oder „Tab“)";
+  return ` · Edge Detection: ${es.lines} Linien, ${fps} Bilder/s, ${es.ms.toFixed(1)} ms`;
 }
 
 // Contour mode: the share runs at 30 fps only while the laser draws contours.
@@ -979,7 +979,7 @@ function updateEdgeUi() {
   const on = laser.cfg.mode === "edges";
   $("laser-edge-row").hidden = !on;
   edgeTracer.setActive(on && laser.cfg.enabled && feed.running);
-  if (on && feed.running && !edgeTracer.track) setStatus($("laser-status"), "Konturen brauchen den Eingang „Bildschirm“ oder „Tab“", true);
+  if (on && feed.running && !edgeTracer.track) setStatus($("laser-status"), "Edge Detection braucht den Eingang „Bildschirm“ oder „Tab“", true);
 }
 
 function updateBoardButton() {
@@ -1064,7 +1064,7 @@ function initLaserUi() {
     const st = laser.stats, d = boardLink.stats.dropped;
     const pts = st.points, blank = st.blanked;
     setStatus($("laser-status"),
-      `${pts} Punkte/s` + (pts ? ` · ${Math.round(100 * blank / pts)} % dunkel` : "") +
+      `${pts} Punkte/s` + (pts ? ` · ${Math.min(100, Math.round(100 * blank / pts))} % dunkel` : "") +
       (laser.cfg.mode === "edges" ? edgeStatus() : "") +
       (st.failed ? ` · ${st.failed} nicht gesendet (Board nicht verbunden)` : "") + (d ? ` · ${d} Pakete verworfen (USB-Stau)` : ""),
       Boolean(st.failed || d));

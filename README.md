@@ -155,7 +155,7 @@ Früher ging der Laser auch über den Dongle per WLAN. Das ist entfernt, die Gr�
 |---|---|
 | `web/js/laser.js` | Umrechnung (lineare Interpolation, beliebige Abtastrate → Punkte/s), Anzeigemodi, ILW-Pakete, Dunkeltastung bei Stille, dunkler Vorlauf (Standard 40 ms) als Polster gegen Ruckler im Browser, Lebenszeichen |
 | `web/js/laser-shapes.js` | FFT, Formen (Spektrum, Puls-Hexagon, Lissajous) |
-| `web/js/laser-edges.js` | Modus „Konturen vom Bildschirm“: Bild → Umrisse (`traceContours`) → Laserbild (`buildPath`); `EdgeTracer` liest die Bildschirmaufnahme |
+| `web/js/laser-edges.js` | Modus „Edge Detection“: Bild → Umrisse (`traceContours`) → Laserbild (`buildPath`); `EdgeTracer` liest die Bildschirmaufnahme |
 | `web/js/boardusb.js` | `BoardLink`: Web Serial zum ILDAWave, HELLO-Prüfung, Frames; ein Rückstau über ~150 ms wird vom ältesten Ende her verworfen |
 | `web/js/analyzer-worklet.js` | zweiter Prozessor `xy-tap`: rohe Stereo-Blöcke (256 Samples), Mono wird auf beide Kanäle kopiert |
 | `tests/laser.test.mjs` | `node tests/laser.test.mjs`: Umrechnung, Pakete, Modi, Farben, ohne Pakete |
@@ -168,7 +168,7 @@ Panel **Laser** in der App: Board verbinden, Modus, Punkte/s, Größe, Verstärk
 
 **Anzeigemodi** (Auswahl „Modus“): Oszilloskop XY (links = X, rechts = Y), Spektrum als Linie oder Kreis (32 Bänder von 40 Hz bis 16 kHz, logarithmisch relativ zum lautesten Band, schnell), Puls-Hexagon (Größe = Licht-Output, also synchron zu den LEDs) und Lissajous (Größe und Tempo folgen dem Licht-Output, ein Lichtblitz wechselt die Figur, sonst alle 8 s). Ohne laufende Licht-Berechnung folgen beide dem Bass-Schlag. „Intensität“ steuert, wie heftig die Musik die Formen bewegt. Jede Form ist eine geschlossene Bahn mit etwa 40 Bildern pro Sekunde. Zwischen zwei Bildern gibt es nur ein kurzes Gleiten am Übergang, keine Glättung. **Farbquelle:** feste Farbe, Regenbogen oder „wie die LEDs“: Der Laser bekommt dann genau die Farbe und Helligkeit, die gerade an die Art-Net-Knoten geht.
 
-**Konturen vom Bildschirm** (Modus „Konturen vom Bildschirm“, z. B. für Bad Apple): Statt der Musik zeichnet der Laser die Umrisse dessen, was die Bildschirm- oder Tab-Aufnahme zeigt. Eingang „Bildschirm“ oder „Tab“ wählen, das Video dort abspielen. Ablauf pro Videobild (bis 30/s, wenige ms):
+**Edge Detection** (Modus „Edge Detection (Bildschirm, z. B. Bad Apple)“): Statt der Musik zeichnet der Laser die Umrisse dessen, was die Bildschirm- oder Tab-Aufnahme zeigt. Eingang „Bildschirm“ oder „Tab“ wählen, das Video dort abspielen. Ablauf pro Videobild (bis 30/s, wenige ms):
 
 1. Nur der Teil, der sich bewegt: Eine kleine Kopie der Aufnahme (64 Pixel breit) wird mit dem Bild davor verglichen. Nachgezeichnet wird nur der Bereich, in dem sich in den letzten ~6 s etwas bewegt hat (das Video), herangezoomt auf das ganze Laserbild. Was still steht (Player, Seite, Bedienelemente, schwarze Balken), wird nie gezeichnet, auch nicht der Rand des Videos. Hat sich noch nichts bewegt, bleibt der Laser dunkel.
 2. Dieser Ausschnitt auf 192 Pixel Breite, Graustufen, leicht weichgezeichnet.

@@ -1,4 +1,4 @@
-// Laser mode "Konturen vom Bildschirm": the outlines of the shared screen or
+// Laser mode "Edge Detection": the outlines of the shared screen or
 // tab (e.g. a Bad Apple video) drawn by the laser.
 //
 //   video frame --> small grey image (192 px wide), lightly blurred
